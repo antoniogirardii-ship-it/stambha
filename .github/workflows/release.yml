@@ -61,10 +61,12 @@ jobs:
 
   app:
     needs: version
-    # macos-15: GitHub's macos-26 arm64 runners were not acquired for this
-    # fork ("not acquired by Runner of type hosted"). Stela.app needs only
-    # Swift 5.9 and macOS 13 (guest/stela-app/Package.swift).
-    runs-on: macos-15
+    # macos-15-intel: neither macos-26 nor macos-15 arm64 runners were
+    # acquired for this fork ("not acquired by Runner of type hosted").
+    # Stela.app needs only Swift 5.9 and macOS 13
+    # (guest/stela-app/Package.swift), and build.sh builds it for arm64
+    # (STELA_APP_ARCH) whatever the runner's architecture.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -252,7 +254,7 @@ jobs:
           - os: windows-2025
             platform: windows-x86_64
             targets: x86_64-pc-windows-msvc
-          - os: macos-15
+          - os: macos-15-intel
             platform: macos-universal
             targets: aarch64-apple-darwin x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
