@@ -112,6 +112,9 @@ pub struct UsbOutput<P: Playback> {
     /// PCM the router wrote while the drivers were busy.
     pending: Vec<u8>,
     restarts: u64,
+    /// Whether the stream runs: false after a restart the drivers put off,
+    /// until a later look starts it.
+    running: bool,
 }
 
 impl<P: Playback> UsbOutput<P> {
@@ -138,6 +141,7 @@ impl<P: Playback> UsbOutput<P> {
             queued: REFILL_FRAMES,
             pending: Vec::new(),
             restarts: 0,
+            running: true,
         })
     }
 
@@ -151,20 +155,27 @@ impl<P: Playback> UsbOutput<P> {
         &mut self.device
     }
 
-    /// Start the stream again on silence after an underrun.
+    /// Start the stream again on silence after an underrun, or after a
+    /// stop the function reported.
     fn restart(&mut self) -> Result<(), String> {
-        self.restarts += 1;
+        if self.running {
+            self.restarts += 1;
+        }
         self.pending.clear();
         let silence = vec![0; REFILL_FRAMES * self.frame];
         match self.device.start(self.index, RATE, &silence) {
             Some(Ok(())) => {
                 self.queued = REFILL_FRAMES;
+                self.running = true;
                 Ok(())
             }
             Some(Err(error)) => Err(format!("restart after an underrun refused: {error:?}")),
-            // Started at a later turn: the next look tries again.
+            // Started at a later turn: nothing is written to a stream that
+            // does not run (it would answer NotRunning), and the next look
+            // tries again.
             None => {
                 self.queued = 0;
+                self.running = false;
                 Ok(())
             }
         }
@@ -173,6 +184,9 @@ impl<P: Playback> UsbOutput<P> {
     /// Serve the stream: its progress, an underrun's restart, what waited
     /// for the drivers, and silence to [`KEEP_FRAMES`].
     fn look(&mut self) -> Result<(), String> {
+        if !self.running {
+            return self.restart();
+        }
         let progress = match self.device.poll() {
             None => return Ok(()),
             Some(Ok(progress)) => progress,
@@ -190,6 +204,11 @@ impl<P: Playback> UsbOutput<P> {
                 // A queue fuller than the router keeps it: what did not fit
                 // is dropped.
                 Some(Err(Error::Overrun)) => {}
+                // The stream stopped between the poll and the write (an
+                // underrun the write found): it starts again on silence.
+                Some(Err(Error::Underrun | Error::NotRunning | Error::Feedback)) => {
+                    return self.restart();
+                }
                 Some(Err(error)) => return Err(format!("{error:?}")),
             }
         }
@@ -198,6 +217,9 @@ impl<P: Playback> UsbOutput<P> {
             match self.device.write(&silence) {
                 Some(Ok(())) => self.queued = KEEP_FRAMES,
                 None | Some(Err(Error::Overrun)) => {}
+                Some(Err(Error::Underrun | Error::NotRunning | Error::Feedback)) => {
+                    return self.restart();
+                }
                 Some(Err(error)) => return Err(format!("{error:?}")),
             }
         }
@@ -285,6 +307,9 @@ mod tests {
         busy: bool,
         fail: Option<Error>,
         refuse_start: bool,
+        /// Stopped by a failure until the next start, as a stream whose
+        /// playback ended answers a write NotRunning.
+        stopped: bool,
     }
 
     impl Playback for Fake {
@@ -300,6 +325,7 @@ mod tests {
             }
             self.started.push((index, rate, pcm.len()));
             self.backlog = pcm.len();
+            self.stopped = false;
             Some(Ok(()))
         }
         fn poll(&mut self) -> Option<Result<Progress, Error>> {
@@ -308,6 +334,7 @@ mod tests {
             }
             if let Some(error) = self.fail.take() {
                 self.backlog = 0;
+                self.stopped = true;
                 return Some(Err(error));
             }
             self.backlog = self.backlog.saturating_sub(self.played);
@@ -319,6 +346,9 @@ mod tests {
         fn write(&mut self, pcm: &[u8]) -> Option<Result<(), Error>> {
             if self.busy {
                 return None;
+            }
+            if self.stopped {
+                return Some(Err(Error::NotRunning));
             }
             self.backlog += pcm.len();
             self.written.extend_from_slice(pcm);
@@ -423,6 +453,56 @@ mod tests {
         // Any other failure stops the route.
         output.device.fail = Some(Error::Poisoned);
         assert_eq!(output.queued(), Err(String::from("Poisoned")));
+    }
+
+    /// 0.6.5 test of 2026-12-11: an underrun whose restart found the
+    /// drivers busy, then a write to the stopped stream, failed the route
+    /// ("the host output failed: NotRunning") and every later frame was
+    /// dropped. The restart is tried again instead, and nothing is written
+    /// to a stream that does not run.
+    #[test]
+    fn a_restart_the_drivers_put_off_is_tried_again_and_never_fails_the_route() {
+        let mut output = UsbOutput::start(
+            Fake {
+                formats: ixo12(),
+                ..Fake::default()
+            },
+            "usb",
+        )
+        .unwrap();
+        // An underrun stopped the stream, and its restart found the
+        // drivers busy.
+        output.device.stopped = true;
+        output.device.backlog = 0;
+        output.device.busy = true;
+        assert_eq!(output.restart(), Ok(()));
+        assert!(!output.running);
+        output.device.busy = false;
+        // The next turn starts it again and writes the guest's frames.
+        output.write(&[1; 4 * FRAME]).unwrap();
+        assert!(output.running);
+        assert_eq!(output.device.started.len(), 2);
+        output.write(&[1; 4 * FRAME]).unwrap();
+        assert!(output.device.written.ends_with(&[1; 4 * FRAME]));
+        assert_eq!(output.restarts(), 1);
+    }
+
+    #[test]
+    fn a_write_that_finds_the_stream_stopped_restarts_it() {
+        let mut output = UsbOutput::start(
+            Fake {
+                formats: ixo12(),
+                ..Fake::default()
+            },
+            "usb",
+        )
+        .unwrap();
+        // Stopped after the poll, before the write.
+        output.device.stopped = true;
+        output.write(&[2; 4 * FRAME]).unwrap();
+        assert_eq!(output.restarts(), 1);
+        assert_eq!(output.device.started.len(), 2);
+        assert!(output.running);
     }
 
     #[test]
