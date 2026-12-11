@@ -60,10 +60,19 @@ fn steinberg_ixo12_parses_though_its_header_undercounts() {
     assert_eq!(playback.len(), 1);
     let out = playback[0];
     assert_eq!(
-        (out.interface, out.alternate, out.channels, out.subslot, out.bits),
+        (
+            out.interface,
+            out.alternate,
+            out.channels,
+            out.subslot,
+            out.bits
+        ),
         (1, 1, 2, 4, 32)
     );
-    assert_eq!((out.data.address, out.terminal, out.clock), (0x02, 0x20, 0x10));
+    assert_eq!(
+        (out.data.address, out.terminal, out.clock),
+        (0x02, 0x20, 0x10)
+    );
     assert!(matches!(out.sync, Sync::Explicit(feedback) if feedback.address == 0x82));
     let capture = b
         .formats

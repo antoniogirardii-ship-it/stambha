@@ -479,7 +479,8 @@ fn badd_standard_mono_alternate_and_explicit_feedback_stream_real_pcm() {
         a.transport.inner.output.clear();
         // More PCM than the playback lane's packets hold, so playback is
         // still live when capture stops.
-        a.start_playback(0, 48000, &[0x72; 8 * 12288], true).unwrap();
+        a.start_playback(0, 48000, &[0x72; 8 * 12288], true)
+            .unwrap();
         a.start_capture(1, 48000).unwrap();
         a.poll().unwrap();
         assert!(a.progress.feedback_updates > 0);

@@ -1948,10 +1948,11 @@ pub unsafe fn open(
         }
     }
     // HD Audio controllers stay attached for the boot. Only `--audio` binds
-    // them (`Observer::host_audio`); then the first one that starts an
-    // analog output plays the guest's sound (`super::audio`).
+    // them (`Observer::host_audio`); then a USB audio interface that starts
+    // a stream plays the guest's sound, or else the first HD Audio
+    // controller that starts an analog output (`super::audio`).
     super::audio::hda_controllers(devices.hda_hosts.len());
-    if audio {
+    if audio && !super::audio::start_usb_output(&mut devices.audio, root) {
         super::audio::start_hda_output(&mut devices.hda_hosts, root);
     }
     Vec::leak(core::mem::take(&mut devices.hda_hosts));
