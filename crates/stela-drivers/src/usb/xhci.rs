@@ -1270,6 +1270,10 @@ pub struct Found {
     pub bootloaders: Vec<bluetooth::ath3k::UsbBootloader>,
     /// Devices or interfaces no driver here takes, and why.
     pub unused: Vec<(String, &'static str)>,
+    /// Devices the boot lends whole to the guest
+    /// ([`crate::usb::forwarding::reserve`]), left unbound in the Address
+    /// state for [`Host::forward_device`].
+    pub forwardable: Vec<Device>,
     pub failures: Vec<(String, BlockError)>,
     /// Descriptor inventory of all addressed devices, including hubs and devices
     /// without a supported class driver. Hardware state belongs to Controller.

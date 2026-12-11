@@ -71,6 +71,20 @@ pub(crate) fn bind_with_provider(
         ));
         return;
     }
+    // A device the boot lends whole gets no class driver: the guest's
+    // drivers take it ([`crate::usb::forwarding::reserve`]). One arriving
+    // after boot binds as usual, as nothing would claim it.
+    if !shared.borrow().after_boot
+        && device.descriptor[4] != HUB_CLASS
+        && crate::usb::forwarding::reserved(&device.descriptor)
+    {
+        found.unused.push((
+            format!("{} {}", device.location, device.name()),
+            crate::usb::forwarding::RESERVED_REASON,
+        ));
+        found.forwardable.push(device);
+        return;
+    }
     // Said once per device, whichever configuration offers it.
     if device.offers_tethering() {
         found

@@ -34,6 +34,7 @@ fn attachments(trackpad: bool, network: bool, bluetooth: bool) -> Attachments {
         bluetooth: bluetooth.then(Hci::new),
         disks: Vec::new(),
         audio: None,
+        forwarded: Vec::new(),
         touch_dropped: 0,
     }
 }

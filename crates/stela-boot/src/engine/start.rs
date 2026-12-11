@@ -1084,6 +1084,8 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
                 mut host_input,
                 host_usb,
                 host_bluetooth,
+                host_forwarded,
+                usb_forwarded,
                 host_network,
                 usb_disks,
                 guest_network,
@@ -1299,6 +1301,7 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
             board_flash,
             rtc_anchor: host_nor.as_ref().and_then(nor::HostNor::loaded_anchor),
             usb_disks,
+            usb_forwarded,
             guest_mac: guest_network.as_ref().map(network::GuestNetwork::mac),
             guest_bluetooth: host_bluetooth
                 .as_ref()
@@ -1391,6 +1394,7 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
                 host_input,
                 host_usb,
                 host_bluetooth,
+                host_forwarded,
                 guest_network,
                 host_nor,
                 host_disks,
@@ -1928,6 +1932,7 @@ struct Placement<'a> {
     board_flash: Option<nor::BoardFlash>,
     rtc_anchor: Option<stela_soc::machine::RtcAnchor>,
     usb_disks: Vec<alloc::boxed::Box<dyn stela_drivers::block::BlockDevice>>,
+    usb_forwarded: Vec<stela_soc::machine::UsbForwardedIdentity>,
     guest_mac: Option<stela_drivers::net::Mac>,
     guest_bluetooth: Option<stela_soc::machine::UsbBluetooth>,
     guest_trackpad: Option<stela_soc::usb::trackpad::Config>,
@@ -2072,6 +2077,7 @@ fn place_devices(
                 system_control: options.lid_sleep,
                 trackpad: placement.guest_trackpad,
                 audio: options.audio,
+                forwarded: placement.usb_forwarded,
             },
             scanout,
             firmware: &firmware,
@@ -3533,6 +3539,10 @@ struct HostDevices {
     host_input: Option<input::HostInput>,
     host_usb: Option<usb::HostUsb>,
     host_bluetooth: Option<bluetooth::HostBluetooth>,
+    /// Host USB devices lent whole (`--usb-forward`), and what the guest's
+    /// hub is told of each, in port order.
+    host_forwarded: Option<super::forward::HostForwarded>,
+    usb_forwarded: Vec<stela_soc::machine::UsbForwardedIdentity>,
     host_network: Option<Result<network::Shared>>,
     usb_disks: Vec<alloc::boxed::Box<dyn stela_drivers::block::BlockDevice>>,
     guest_network: Option<network::GuestNetwork>,
@@ -3617,6 +3627,8 @@ fn start_devices(
     let mut fdr_device = None;
     let mut host_usb = None;
     let mut host_bluetooth: Option<bluetooth::HostBluetooth> = None;
+    let mut host_forwarded: Option<super::forward::HostForwarded> = None;
+    let mut usb_forwarded = Vec::new();
     let (services, medium, preboot, host_input, host_network, usb_disks, guest_network, host_disks) =
         if targets.is_empty()
             && options.install_source.is_none()
@@ -3705,6 +3717,9 @@ fn start_devices(
             let device_skips = handoff.device_skips;
             let device_needs = handoff.device_needs;
             let audio = options.audio;
+            // The devices lent whole get no host driver: the probe leaves
+            // them unbound for the claim below (`forward`).
+            stela_drivers::usb::forwarding::reserve(&options.usb_forward);
             // Each PCI function's start has its own budget
             // (`stela_drivers::probe::DEVICE_START_US`) and is given up past
             // it; this whole bound only catches a stall outside every
@@ -3776,9 +3791,10 @@ fn start_devices(
                 gpu_companions,
                 chipset,
                 gpu_ports,
-                usb,
+                mut usb,
                 bluetooth: host_controller,
                 usb_disks,
+                usb_forwardable,
                 disks,
                 power,
             } = opened
@@ -3894,6 +3910,26 @@ fn start_devices(
             fdr_device = fdr;
             if usb.firmware_missing() {
                 crate::status::info(super::firmware_requests::MISSING);
+            }
+            // The devices the probe left for the guest, on the ports its hub
+            // has left after every other function's.
+            if !usb_forwardable.is_empty() {
+                let room = if options.input {
+                    stela_soc::machine::UsbCables::forward_ports(
+                        options.guest_network,
+                        true,
+                        options.guest_trackpad().is_some(),
+                        options.audio,
+                        usb_disks.len(),
+                    )
+                } else {
+                    output::arguments(format_args!(
+                        "USB FORWARD not lent: the boot has no --input, so the guest has no \
+                         hub for them\n"
+                    ));
+                    0
+                };
+                (host_forwarded, usb_forwarded) = usb.lend(usb_forwardable, room);
             }
             host_usb = Some(usb);
             // The guest's controller is the model of Apple's internal USB
@@ -4024,6 +4060,8 @@ fn start_devices(
         host_input,
         host_usb,
         host_bluetooth,
+        host_forwarded,
+        usb_forwarded,
         host_network,
         usb_disks,
         guest_network,

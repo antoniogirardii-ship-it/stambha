@@ -175,6 +175,7 @@ impl AppleDevices {
             system_control,
             trackpad,
             audio,
+            forwarded,
         } = cables;
         // An address that is not a usable unicast one, as a Wi-Fi chip
         // whose firmware has not named its own yet has, places no USB
@@ -191,10 +192,15 @@ impl AppleDevices {
         let extras = usize::from(network.is_some())
             + usize::from(bluetooth.is_some())
             + usize::from(trackpad.is_some())
-            + usize::from(audio);
+            + usize::from(audio)
+            + forwarded.len();
         if 1 + extras + disks.len() > hub::MAX_PORTS {
             return Err(refuse!("the native hub has seven ports"));
         }
+        let forwarded = forwarded
+            .into_iter()
+            .map(Forwarded::new)
+            .collect::<Result<Vec<_>, _>>()?;
         let network = network
             .map(|mac| Ecm::with_model(mac, crate::usb::ecm::Model::Ncm))
             .transpose()?;
@@ -220,6 +226,7 @@ impl AppleDevices {
             bluetooth: bluetooth.map(|kind| bluetooth_function(kind, self.ecid)),
             disks,
             audio: audio.then(Audio::new),
+            forwarded,
             touch_dropped: 0,
         };
         master.peripheral = Some(Hub::new(attachments, "0001")?);
@@ -275,6 +282,38 @@ impl AppleDevices {
     pub fn audio_status(&mut self) -> Option<(UsbAudioStatus, usize)> {
         let audio = self.usb_audio()?;
         Some((audio.status(), audio.queued()))
+    }
+
+    fn usb_forwarded(&mut self) -> Option<&mut Vec<Forwarded>> {
+        self.usb_masters
+            .iter_mut()
+            .find_map(|master| Some(&mut master.peripheral.as_mut()?.ports.forwarded))
+    }
+
+    /// How many host devices are lent whole to the guest.
+    pub fn forwarded_count(&mut self) -> usize {
+        self.usb_forwarded().map_or(0, |forwarded| forwarded.len())
+    }
+
+    /// What the guest asked of the `index`th device lent whole, for the
+    /// host's turn; `None` without one.
+    pub fn forwarded_take(&mut self, index: usize) -> Option<UsbForwardedTurn> {
+        Some(self.usb_forwarded()?.get_mut(index)?.take())
+    }
+
+    /// The host's answers for the `index`th device lent whole.
+    pub fn forwarded_deliver(&mut self, index: usize, answers: Vec<UsbForwardedAnswer>) {
+        if let Some(device) = self
+            .usb_forwarded()
+            .and_then(|forwarded| forwarded.get_mut(index))
+        {
+            device.deliver(answers);
+        }
+    }
+
+    /// The `index`th device lent whole's counters.
+    pub fn forwarded_counters(&mut self, index: usize) -> Option<UsbForwardedCounters> {
+        Some(self.usb_forwarded()?.get(index)?.counters())
     }
 
     fn usb_bluetooth(&mut self) -> Option<&mut Hci> {

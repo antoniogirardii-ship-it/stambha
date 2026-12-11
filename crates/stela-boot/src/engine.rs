@@ -27,6 +27,7 @@ mod cursor;
 mod display;
 pub(crate) mod fdr;
 mod firmware_requests;
+mod forward;
 mod gpu;
 pub(crate) mod host;
 mod host_core;
@@ -1351,6 +1352,8 @@ struct RunIo {
     host_input: Option<input::HostInput>,
     host_usb: Option<usb::HostUsb>,
     host_bluetooth: Option<bluetooth::HostBluetooth>,
+    /// Host USB devices lent whole to the guest (`--usb-forward`).
+    host_forwarded: Option<forward::HostForwarded>,
     guest_network: Option<network::GuestNetwork>,
     host_nor: Option<nor::HostNor>,
     host_disks: storage::HostDisks,
@@ -1509,6 +1512,7 @@ fn run_machine<H: Host>(
         host_input,
         host_usb,
         host_bluetooth,
+        host_forwarded,
         guest_network,
         host_nor,
         host_disks,
@@ -1538,6 +1542,7 @@ fn run_machine<H: Host>(
             usb: host_usb,
             bluetooth: host_bluetooth,
             audio: options.audio.then(audio::GuestAudio::new),
+            forwarded: host_forwarded,
         },
         guest_network,
         host_nor,

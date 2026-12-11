@@ -345,6 +345,27 @@ impl ParseState<'_> {
                 }
                 options.usb_storage.push(String::from(serial));
             }
+            USB_FORWARD => {
+                let ids = value().ok_or(Error::UsbForward)?;
+                let (vendor, product) = ids.split_once(':').ok_or(Error::UsbForward)?;
+                let id = |text: &str| {
+                    (text.len() == 4)
+                        .then(|| u16::from_str_radix(text, 16).ok())
+                        .flatten()
+                        .ok_or(Error::UsbForward)
+                };
+                let device = (id(vendor)?, id(product)?);
+                if device.0 == 0 {
+                    return Err(Error::UsbForward);
+                }
+                if options.usb_forward.contains(&device) {
+                    return Err(Error::DuplicateUsbForward);
+                }
+                if options.usb_forward.len() == 4 {
+                    return Err(Error::TooManyUsbForward);
+                }
+                options.usb_forward.push(device);
+            }
             "--guest-network" => options.guest_network = true,
             BATTERY => {
                 if options.battery.replace(Battery::Host).is_some() {

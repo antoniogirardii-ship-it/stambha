@@ -31,8 +31,8 @@
 //! waited; a wait that began before the part is the turn's, in one
 //! `HOST SERVICE LATE` line.
 use super::{
-    audio, bluetooth, host, input, install_progress, network, nor, output, parallel, power,
-    restore, usb,
+    audio, bluetooth, forward, host, input, install_progress, network, nor, output, parallel,
+    power, restore, usb,
 };
 use alloc::{format, string::String};
 use core::{
@@ -137,6 +137,7 @@ pub(super) struct Service {
     usb: Option<usb::HostUsb>,
     bluetooth: Option<bluetooth::HostBluetooth>,
     audio: Option<audio::GuestAudio>,
+    forwarded: Option<forward::HostForwarded>,
     network: Option<network::GuestNetwork>,
     nor: Option<nor::HostNor>,
     power: power::HostPowerControl,
@@ -164,6 +165,8 @@ pub(super) struct Peripherals {
     pub bluetooth: Option<bluetooth::HostBluetooth>,
     /// The guest's USB speaker (`--audio`).
     pub audio: Option<audio::GuestAudio>,
+    /// Host USB devices lent whole to the guest (`--usb-forward`).
+    pub forwarded: Option<forward::HostForwarded>,
 }
 
 impl Service {
@@ -175,6 +178,7 @@ impl Service {
             usb,
             bluetooth,
             audio,
+            forwarded,
         }: Peripherals,
         network: Option<network::GuestNetwork>,
         nor: Option<nor::HostNor>,
@@ -191,6 +195,7 @@ impl Service {
             usb,
             bluetooth,
             audio,
+            forwarded,
             network,
             nor,
             power,
@@ -239,6 +244,8 @@ impl Service {
         // A host Bluetooth controller lent to the guest is shut down as
         // Linux closes one, so the next system finds it (its drop).
         drop(self.bluetooth.take());
+        // So is a device lent whole, in the loader's root (its drop).
+        drop(self.forwarded.take());
     }
 
     /// One service: its quick parts first, the restore's copy of what it
@@ -270,6 +277,7 @@ impl Service {
             usb,
             bluetooth,
             audio,
+            forwarded,
             network,
             nor,
             power,
@@ -506,6 +514,11 @@ impl Service {
         // most every few milliseconds, outside the parts' order.
         if let Some(audio) = audio.as_mut() {
             audio.serve(devices, stamp);
+        }
+        // A device lent whole runs each turn too: a key's report waits for
+        // nothing else, and a control transfer NAKs until its turn.
+        if let Some(forwarded) = forwarded.as_mut() {
+            forwarded.serve(devices);
         }
         if due(NOR, true, &mut turn) {
             let mut drivers = String::new();

@@ -14,11 +14,46 @@ use crate::{
     bus::dma::{DmaAllocator, DmaBuffer},
 };
 use alloc::{collections::BTreeMap, vec::Vec};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 mod configuration;
 mod descriptors;
 mod isochronous;
+pub mod lend;
 mod transfer;
+
+/// The devices the boot lends whole to the guest (`--usb-forward`), as
+/// vendor and product IDs: the probe binds no class driver to one and
+/// reports it in [`xhci::Found::forwardable`], for the engine to claim. A
+/// device arriving after boot is not held back: it binds as usual.
+static RESERVED: [AtomicU32; MAX_RESERVED] = [const { AtomicU32::new(0) }; MAX_RESERVED];
+/// How many devices one boot lends whole.
+pub const MAX_RESERVED: usize = 4;
+/// Why the probe leaves a reserved device unbound.
+pub const RESERVED_REASON: &str =
+    "lent whole to the guest (--usb-forward): no class driver bound here";
+
+/// Reserves the devices `ids` names, at most [`MAX_RESERVED`], replacing
+/// any reserved before.
+pub fn reserve(ids: &[(u16, u16)]) {
+    for (slot, entry) in RESERVED.iter().enumerate() {
+        let value = ids.get(slot).map_or(0, |&(vendor, product)| {
+            u32::from(vendor) << 16 | u32::from(product)
+        });
+        entry.store(value, Ordering::Relaxed);
+    }
+}
+
+/// Whether the device whose descriptor is `descriptor` is reserved.
+pub fn reserved(descriptor: &[u8; 18]) -> bool {
+    let vendor = u16::from_le_bytes([descriptor[8], descriptor[9]]);
+    let product = u16::from_le_bytes([descriptor[10], descriptor[11]]);
+    let value = u32::from(vendor) << 16 | u32::from(product);
+    value != 0
+        && RESERVED
+            .iter()
+            .any(|entry| entry.load(Ordering::Relaxed) == value)
+}
 
 /// A request identity belongs to one owner and is never reused in its lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -281,6 +316,77 @@ mod tests {
         physical.id = controller.test_device_id(1).unwrap();
         let controller = Rc::new(RefCell::new(controller));
         (Device::claimed(controller, physical).unwrap(), model)
+    }
+
+    /// A lender on the modeled controller: claimed with its buffers, then
+    /// a guest's SET_CONFIGURATION, a class request and an interrupt read
+    /// run in turns with no DMA pages.
+    #[test]
+    fn a_lender_runs_the_guest_s_turns_on_the_device() {
+        use lend::{Answer, Ask, Lender, Turn, Wanted};
+        let mut dma = TestRegion::new(512 * 1024 * 8);
+        let (owner, model) = owner(&mut dma);
+        assert!(Lender::claim(owner, 7, &mut dma).is_err_and(|e| matches!(
+            e,
+            BlockError::Unsupported("forwarded device lacks the configuration shown to the guest")
+        )));
+        let (owner, model) = {
+            drop(model);
+            owner_with_configuration(&mut dma, configuration())
+        };
+        let mut lender = Lender::claim(owner, 19, &mut dma).unwrap();
+        assert_eq!(model.borrow().configuration_value, 0, "set and cleared");
+        let answers = lender.serve(Turn {
+            asks: vec![Ask::Configure { id: 1, value: 19 }],
+            epoch: 0,
+            wanted: Vec::new(),
+        });
+        assert_eq!(
+            answers,
+            vec![Answer::Control {
+                id: 1,
+                data: Some(Vec::new())
+            }]
+        );
+        assert_eq!(model.borrow().configuration_value, 19);
+        let request = crate::usb::descriptor::setup(0xa1, 0x01, 0x100, 3, 2);
+        model
+            .borrow_mut()
+            .control_replies
+            .push_back((request, vec![0x44, 0x55]));
+        let answers = lender.serve(Turn {
+            asks: vec![Ask::Control {
+                id: 2,
+                setup: request,
+                data: Vec::new(),
+            }],
+            epoch: 1,
+            wanted: vec![Wanted {
+                endpoint: 0x81,
+                length: 16,
+            }],
+        });
+        assert_eq!(
+            answers,
+            vec![Answer::Control {
+                id: 2,
+                data: Some(vec![0x44, 0x55])
+            }]
+        );
+        model.borrow_mut().push_event(vec![4, 5, 6]);
+        let answers = lender.serve(Turn {
+            epoch: 1,
+            ..Turn::default()
+        });
+        assert_eq!(
+            answers,
+            vec![Answer::In {
+                epoch: 1,
+                endpoint: 0x81,
+                data: vec![4, 5, 6],
+                requested: 16,
+            }]
+        );
     }
 
     #[test]

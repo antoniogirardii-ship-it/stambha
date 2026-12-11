@@ -819,6 +819,25 @@ fn add_usbs(
                     stela_soc::usb::hub::MAX_PORTS
                 ));
             }
+            // A device lent whole takes a port left after every other
+            // function's; one with none left is said once and not cabled.
+            let room =
+                stela_soc::usb::hub::MAX_PORTS.saturating_sub(others + usize::from(usb.audio));
+            if usb.forwarded.len() > room {
+                for identity in usb.forwarded.drain(room..) {
+                    let (vendor, product) = identity.ids();
+                    log(format_args!(
+                        "USB FORWARD {vendor:04x}:{product:04x} not attached: the native hub's \
+                         {} ports are taken\n",
+                        stela_soc::usb::hub::MAX_PORTS
+                    ));
+                }
+            }
+            let forwarded: alloc::vec::Vec<(u16, u16)> = usb
+                .forwarded
+                .iter()
+                .map(|identity| identity.ids())
+                .collect();
             let audio = usb.audio;
             // Whether a network adapter is attached, never its station
             // address: logs are shared, and an address printed as decimal
@@ -839,6 +858,13 @@ fn add_usbs(
                  network={network}{trackpad}\n",
                 controller.port
             ));
+            for (vendor, product) in forwarded {
+                log(format_args!(
+                    "USB FORWARD {vendor:04x}:{product:04x} attached to USB-C port {}: the guest \
+                     sees the device itself\n",
+                    controller.port
+                ));
+            }
             if audio {
                 // `--audio`: the hub's last port.
                 log(format_args!(

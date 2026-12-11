@@ -2445,6 +2445,7 @@ pub unsafe fn open(
         gpu_ports: core::mem::take(&mut devices.gpu_ports),
         usb,
         usb_disks,
+        usb_forwardable: core::mem::take(&mut devices.usb_forwardable),
         disks: host_disks,
         power: core::mem::take(&mut devices.power),
     })
@@ -2883,6 +2884,8 @@ pub struct Opened {
     pub usb: super::usb::HostUsb,
     /// Whole disks for the guest's USB mass storage, in option order.
     pub usb_disks: alloc::vec::Vec<Box<dyn BlockDevice>>,
+    /// Devices the probe left unbound to lend whole (`--usb-forward`).
+    pub usb_forwardable: alloc::vec::Vec<stela_drivers::usb::xhci::Device>,
     /// Every disk taken above, for its shutdown notice.
     pub disks: HostDisks,
 }

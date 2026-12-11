@@ -99,7 +99,7 @@ fn on(option: &str) -> bool {
     value(option) == "on"
 }
 
-fn forks() -> [Fork; 24] {
+fn forks() -> [Fork; 25] {
     [
         Fork {
             valid: &["--acpi-hardware"],
@@ -304,6 +304,22 @@ fn forks() -> [Fork; 24] {
             set: |o, _| o.no_bluetooth_lend = true,
             bad: &[],
             duplicate: Some(Error::DuplicateNoBluetoothLend),
+        },
+        Fork {
+            valid: &["--usb-forward 046d:c336"],
+            set: |o, t| {
+                let ids = &t["--usb-forward ".len()..];
+                let id = |at: core::ops::Range<usize>| u16::from_str_radix(&ids[at], 16).unwrap();
+                o.usb_forward = alloc::vec![(id(0..4), id(5..9))];
+            },
+            bad: &[
+                ("--usb-forward", Error::UsbForward),
+                ("--usb-forward 046dc336", Error::UsbForward),
+                ("--usb-forward 46d:c336", Error::UsbForward),
+                ("--usb-forward 0000:c336", Error::UsbForward),
+                ("--usb-forward 046d:zz36", Error::UsbForward),
+            ],
+            duplicate: Some(Error::DuplicateUsbForward),
         },
     ]
 }

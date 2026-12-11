@@ -56,6 +56,9 @@ pub const TIMER_DELAY_MICROS: core::ops::RangeInclusive<u64> = 100..=100_000;
 /// place of the monitor's preferred mode: for a capture device that cannot
 /// take the mode its EDID prefers.
 pub const DISPLAY_SIZE: &str = "--display-size";
+/// A host USB device lent whole to the guest, by vendor and product ID
+/// (`--usb-forward 046d:c336`, repeatable, at most four).
+pub const USB_FORWARD: &str = "--usb-forward";
 pub const MAINTENANCE_WRITE: &str = "--maintenance-write";
 /// Host kernels for AMX register operations (`--amx-native on|off|off:OPS`):
 /// on by default; off leaves every one to the reference model, `off:` and
@@ -980,6 +983,9 @@ pub struct System {
     /// Whole host disks, by serial, that the guest sees as USB mass
     /// storage behind the native hub (`--usb-storage SERIAL`, repeatable).
     pub usb_storage: Vec<String>,
+    /// Host USB devices lent whole to the guest, by vendor and product ID
+    /// ([`USB_FORWARD`]): macOS drives them with its own drivers.
+    pub usb_forward: Vec<(u16, u16)>,
     /// USB4 devices that get a PCIe tunnel where no IOMMU confines their DMA
     /// (`--usb4-approve UUID`, repeatable).
     pub usb4_approved: Vec<Uuid>,
@@ -1128,6 +1134,7 @@ impl Default for System {
             audio_own_hpet: false,
             native_pci_own_ioapic: false,
             usb_storage: Vec::new(),
+            usb_forward: Vec::new(),
             usb4_approved: Vec::new(),
             external_disks: false,
             guest_network: false,
@@ -1728,6 +1735,12 @@ impl fmt::Display for System {
         line.flag("--development-restore", self.development_restore)?;
         for serial in &self.usb_storage {
             line.value("--usb-storage", Some(serial))?;
+        }
+        for (vendor, product) in &self.usb_forward {
+            line.value(
+                USB_FORWARD,
+                Some(alloc::format!("{vendor:04x}:{product:04x}")),
+            )?;
         }
         for uuid in &self.usb4_approved {
             line.value(USB4_APPROVE, Some(uuid))?;

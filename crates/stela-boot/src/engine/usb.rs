@@ -227,6 +227,34 @@ impl HostUsb {
     }
 
     /// Whether a host driver found firmware the USB lacks.
+    /// Claims the devices the probe left unbound for the guest
+    /// (`--usb-forward`), at most `room`, with their endpoint buffers from
+    /// the probe's DMA pages: the owner a service turn runs them through,
+    /// and what the guest's hub is told of each, in port order.
+    pub(super) fn lend(
+        &mut self,
+        devices: Vec<xhci::Device>,
+        room: usize,
+    ) -> (
+        Option<super::forward::HostForwarded>,
+        Vec<stela_soc::machine::UsbForwardedIdentity>,
+    ) {
+        if devices.is_empty() {
+            return (None, Vec::new());
+        }
+        // SAFETY: the loader root `storage::open` captured, which maps the
+        // controllers' registers and DMA pages for the whole run; the start
+        // runs with the processor's pinned record active.
+        let _root = unsafe { RestoreRoot::enter(self.root) };
+        super::forward::HostForwarded::claim(
+            devices,
+            &mut self.hosts,
+            &mut self.dma,
+            room,
+            self.root,
+        )
+    }
+
     pub fn firmware_missing(&self) -> bool {
         self.firmware.missing()
     }

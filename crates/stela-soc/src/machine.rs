@@ -26,6 +26,7 @@ use crate::usb::{
     Function, Speed,
     audio::Audio,
     ecm::Ecm,
+    forwarded::Forwarded,
     hci::Hci,
     hid::Peripheral,
     hub::{self, Hub},
@@ -36,6 +37,10 @@ use crate::usb::{
 pub use crate::usb::{
     audio::Status as UsbAudioStatus,
     ecm::Counters as UsbNetworkCounters,
+    forwarded::{
+        Answer as UsbForwardedAnswer, Counters as UsbForwardedCounters,
+        Identity as UsbForwardedIdentity, Turn as UsbForwardedTurn,
+    },
     hci::{
         Counters as UsbBluetoothCounters, Outbound, Traced as UsbBluetoothTrace,
         bridge::{
@@ -416,6 +421,11 @@ pub struct UsbCables {
     /// last port, after the trackpad, so every other function keeps the
     /// port it has without it (`--audio`).
     pub audio: bool,
+    /// Host USB devices lent whole to the guest (`--usb-forward`), on the
+    /// ports after the speaker's, each at its own speed: the guest sees
+    /// their own descriptors and drives them with its own drivers
+    /// (`crate::usb::forwarded`).
+    pub forwarded: Vec<UsbForwardedIdentity>,
 }
 
 /// The USB Bluetooth controller on the native hub.
@@ -451,6 +461,18 @@ impl UsbCables {
             - trackpad as usize
             - audio as usize
     }
+
+    /// The ports the hub has left for devices lent whole, after the
+    /// keyboard and pointer, `disks` disks and the other functions named.
+    pub const fn forward_ports(
+        network: bool,
+        bluetooth: bool,
+        trackpad: bool,
+        audio: bool,
+        disks: usize,
+    ) -> usize {
+        Self::disk_ports(network, bluetooth, trackpad, audio).saturating_sub(disks)
+    }
 }
 
 /// The functions on the native hub's ports: the keyboard and pointer on
@@ -467,6 +489,8 @@ struct Attachments {
     bluetooth: Option<Hci>,
     disks: Vec<MassStorage>,
     audio: Option<Audio>,
+    /// Host devices lent whole, on the last ports.
+    forwarded: Vec<Forwarded>,
     /// Touch frames that came with no trackpad to take them.
     touch_dropped: u64,
 }
@@ -476,7 +500,7 @@ impl Attachments {
     fn trackpad_port(&self) -> Option<usize> {
         use hub::Ports;
         self.has_trackpad()
-            .then(|| self.count() - 1 - usize::from(self.audio.is_some()))
+            .then(|| self.count() - 1 - usize::from(self.audio.is_some()) - self.forwarded.len())
     }
 
     /// Whether a trackpad is cabled.
@@ -509,8 +533,17 @@ impl hub::Ports for Attachments {
             + usize::from(self.bluetooth.is_some())
             + self.disks.len()
             + usize::from(self.audio.is_some())
+            + self.forwarded.len()
     }
     fn speed(&self, port: usize) -> Speed {
+        // A device lent whole signals at its own speed.
+        let first_forwarded = self.count() - self.forwarded.len();
+        if let Some(forwarded) = port
+            .checked_sub(first_forwarded)
+            .and_then(|n| self.forwarded.get(n))
+        {
+            return forwarded.speed();
+        }
         // The keyboard and pointer and the trackpad are full-speed HID
         // functions behind the hub's transaction translator; the speaker
         // streams at high speed.
@@ -530,12 +563,14 @@ impl hub::Ports for Attachments {
         let bluetooth = self.bluetooth.iter_mut().map(|f| f as &mut dyn Function);
         let disks = self.disks.iter_mut().map(|f| f as &mut dyn Function);
         let audio = self.audio.iter_mut().map(|f| f as &mut dyn Function);
+        let forwarded = self.forwarded.iter_mut().map(|f| f as &mut dyn Function);
         let mut functions = input
             .chain(network)
             .chain(bluetooth)
             .chain(disks)
             .chain(trackpad)
-            .chain(audio);
+            .chain(audio)
+            .chain(forwarded);
         functions.nth(port).expect("a port of the hub's count")
     }
     fn function_ref(&self, port: usize) -> &dyn Function {
@@ -548,12 +583,14 @@ impl hub::Ports for Attachments {
         let bluetooth = self.bluetooth.iter().map(|f| f as &dyn Function);
         let disks = self.disks.iter().map(|f| f as &dyn Function);
         let audio = self.audio.iter().map(|f| f as &dyn Function);
+        let forwarded = self.forwarded.iter().map(|f| f as &dyn Function);
         let mut functions = input
             .chain(network)
             .chain(bluetooth)
             .chain(disks)
             .chain(trackpad)
-            .chain(audio);
+            .chain(audio)
+            .chain(forwarded);
         functions.nth(port).expect("a port of the hub's count")
     }
 }

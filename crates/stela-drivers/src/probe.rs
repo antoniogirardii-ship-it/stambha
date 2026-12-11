@@ -1090,6 +1090,9 @@ pub struct Devices {
     pub usb_devices: Vec<xhci::Device>,
     /// Explicitly polled USB topology owners, including empty controllers.
     pub usb_hosts: Vec<xhci::Host>,
+    /// Devices the boot lends whole to the guest, unbound on their hosts
+    /// ([`usb::forwarding::reserve`]).
+    pub usb_forwardable: Vec<xhci::Device>,
     /// Attached EHCI controllers, which their roots' storage transports share.
     pub ehci_hosts: Vec<usb::ehci::host::Shared>,
     /// HD Audio controllers and their bound codecs.
@@ -1475,6 +1478,7 @@ impl Devices {
         );
         self.usb_devices.extend(found.devices);
         self.usb_hosts.extend(found.hosts);
+        self.usb_forwardable.extend(found.forwardable);
         self.usb_storage.extend(found.storage);
         self.usb_settling.extend(found.settling);
         self.audio.extend(found.audio);

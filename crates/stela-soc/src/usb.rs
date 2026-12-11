@@ -3,6 +3,7 @@ use crate::Result;
 pub mod audio;
 pub mod control;
 pub mod ecm;
+pub mod forwarded;
 pub mod hci;
 pub mod hid;
 pub mod host;
