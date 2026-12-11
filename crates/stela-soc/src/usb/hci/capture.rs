@@ -185,6 +185,24 @@ pub fn read(text: &str) -> Result<Vec<Captured>, usize> {
         .collect()
 }
 
+/// Whether `packet`, an event, is a scan's report: an inquiry result or an
+/// LE advertising report. A scan sends dozens a second, which used the
+/// budget up and thinned the log before a pairing began (0.6.5 test of
+/// 2026-12-11: the capture ended at 169 s, the MX Master's pairing came at
+/// 246 s), so they are counted, not captured; the bridge's own lines count
+/// the reports forwarded.
+fn scan_report(packet: &[u8]) -> bool {
+    match packet {
+        // Inquiry Result, with RSSI, Extended (Vol 4 Part E 7.7.2, 7.7.33,
+        // 7.7.38).
+        [0x02 | 0x22 | 0x2f, ..] => true,
+        // LE Advertising, Directed and Extended Advertising Reports (7.7.65.2,
+        // .11, .13).
+        [0x3e, _, 0x02 | 0x0b | 0x0d, ..] => true,
+        _ => false,
+    }
+}
+
 /// Configurations captured in a boot. Each refills the budget of
 /// [`CAPTURED_PACKETS`]; a guest that configures the function again and
 /// again (a daemon restarting, a reset loop) would otherwise fill the boot
@@ -214,6 +232,8 @@ pub(super) struct Capture {
     /// Whether the boot's capture is over and the log was told.
     over: bool,
     held: Vec<Captured>,
+    /// Scan reports seen while capturing and left out ([`scan_report`]).
+    reports: u64,
 }
 
 impl Capture {
@@ -264,6 +284,10 @@ impl Capture {
         if self.left == 0 {
             return None;
         }
+        if kind == Kind::Event && scan_report(packet) {
+            self.reports += 1;
+            return None;
+        }
         self.left -= 1;
         if self.held.len() < usize::from(CAPTURED_PACKETS) {
             self.held.push(Captured::new(direction, kind, packet));
@@ -280,12 +304,43 @@ impl Capture {
     pub(super) fn take(&mut self) -> Vec<Captured> {
         core::mem::take(&mut self.held)
     }
+
+    /// Scan reports left out of the capture so far.
+    #[cfg(test)]
+    pub(super) fn reports(&self) -> u64 {
+        self.reports
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::{string::ToString, vec};
+
+    #[test]
+    fn scan_reports_are_counted_not_captured() {
+        let mut capture = Capture::default();
+        capture.enable(true);
+        let report = [0x3e, 12, 0x02, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        let inquiry = [0x22, 0];
+        for _ in 0..2 * CAPTURED_PACKETS {
+            assert_eq!(
+                capture.record(Direction::ToGuest, Kind::Event, &report),
+                None
+            );
+        }
+        capture.record(Direction::ToGuest, Kind::Event, &inquiry);
+        // The pairing's command still finds its budget.
+        let create = [0x0d, 0x20, 0];
+        capture.record(Direction::FromGuest, Kind::Command, &create);
+        let held = capture.take();
+        assert_eq!(held.len(), 1);
+        assert_eq!(capture.reports(), u64::from(2 * CAPTURED_PACKETS) + 1);
+        // A connection's LE event is captured.
+        let complete = [0x3e, 19, 0x01, 0];
+        capture.record(Direction::ToGuest, Kind::Event, &complete);
+        assert_eq!(capture.take().len(), 1);
+    }
 
     /// The `--bluetooth-trace` line format round-trips every packet.
     #[test]
