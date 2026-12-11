@@ -135,6 +135,57 @@ fn retry_keeps_codec_failures() {
 }
 
 #[test]
+fn retry_recovers_the_only_codec_after_a_timed_out_vendor_id() {
+    // An MSI PRO B650M-P's 1022:15e3 found its ALC897 (10ec0897) on one
+    // boot and timed its vendor ID read out on the next ("HD Audio native:
+    // Controller(Timeout(Verb))"), which left the PC silent for that boot.
+    // A codec the controller reports that gave no answer at all is retried
+    // after the next full link reset, under a retry policy only.
+    let mut fixture = Fixture::new();
+    let model = graph_model();
+    model.borrow_mut().drop_reply_until_resets = 2;
+    let mut controller = create(&model, &mut fixture, retry_config(3)).unwrap();
+    let start = model.borrow().clock.now_us();
+    let result = controller.discover_codecs().unwrap();
+    assert_eq!(result.attempts, 2);
+    assert_eq!(result.codecs.len(), 1);
+    assert_eq!(result.codecs[0].address, 0);
+    assert_eq!(result.codecs[0].token, controller.token);
+    assert_eq!(
+        result.failures,
+        [CodecFailure {
+            attempt: 1,
+            address: 0,
+            error: Error::Timeout(Phase::Verb)
+        }]
+    );
+    assert!(model.borrow().clock.now_us() - start >= 80);
+    assert_eq!(controller.codec_mask(), 1);
+    assert!(!controller.command_poisoned);
+
+    // Without a retry policy a silent codec stays final, as before.
+    let mut fixture = Fixture::new();
+    let model = graph_model();
+    model.borrow_mut().drop_reply_until_resets = 2;
+    let mut controller = create(&model, &mut fixture, config()).unwrap();
+    let failure = controller.discover_codecs().unwrap_err();
+    assert_eq!(failure.attempts, 1);
+    assert_eq!(failure.error, Error::Timeout(Phase::Verb));
+
+    // A codec that keeps timing out costs the whole budget, then fails.
+    let mut fixture = Fixture::new();
+    let model = graph_model();
+    model.borrow_mut().drop_reply_until_resets = 10;
+    let mut controller = create(&model, &mut fixture, retry_config(3)).unwrap();
+    let start = model.borrow().clock.now_us();
+    let failure = controller.discover_codecs().unwrap_err();
+    assert_eq!(failure.attempts, 3);
+    assert_eq!(failure.error, Error::Timeout(Phase::Verb));
+    assert_eq!(failure.failures.len(), 3);
+    assert!(model.borrow().clock.now_us() - start >= 160);
+}
+
+#[test]
 fn partial_failures_reset_poison() {
     let mut fixture = Fixture::new();
     let model = graph_model();

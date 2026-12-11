@@ -7,7 +7,7 @@
 //! Copyright (c) 2004 Takashi Iwai <tiwai@suse.de>
 //!                     PeiSen Hou <pshou@realtek.com.tw>
 use super::{Controller, Registers};
-use crate::{Error, Timer};
+use crate::{Error, Phase, Timer};
 
 impl<R: Registers, T: Timer> Controller<R, T> {
     /// Stop all streams/command engines, then reset and restart command DMA.
@@ -142,7 +142,9 @@ impl<R: Registers, T: Timer> Controller<R, T> {
     /// Each retry delays, then fully reinitializes the link and command rings;
     /// timed-out/ambiguous responses are never followed by another unsafe verb.
     /// A retry follows only while a codec is reported and answers its vendor
-    /// ID, so a controller with no codec costs one attempt and no delay.
+    /// ID, or gave no answer at all to it (a timeout, retried after the next
+    /// full reset), so a controller with no codec costs one attempt and no
+    /// delay.
     /// This adapts the bounded retry in Linux intel.c::azx_probe_continue and
     /// common/controller.c::azx_codec_configure; vendor/OEM codec configuration
     /// and analog route success remain separate explicit operations.
@@ -174,6 +176,13 @@ impl<R: Registers, T: Timer> Controller<R, T> {
         for attempt in 1..=limit {
             let mut codecs = alloc::vec::Vec::new();
             let mut error = Error::CodecAbsent;
+            // The codecs the controller reported for this attempt, before
+            // any silent one is dropped.
+            let reported = self.codec_mask;
+            // Whether every codec this attempt dropped gave no answer at all
+            // to its vendor ID (a timeout), rather than an answer that says
+            // no codec is there.
+            let mut only_timeouts = true;
             for address in 0..15 {
                 if self.codec_mask & (1 << address) == 0 {
                     continue;
@@ -182,6 +191,7 @@ impl<R: Registers, T: Timer> Controller<R, T> {
                 // disabled, and the chip reset back to sanity.
                 if let Err(fault) = self.probe_codec(address) {
                     error = fault;
+                    only_timeouts &= fault == Error::Timeout(Phase::Verb);
                     failures.push(CodecFailure {
                         attempt,
                         address,
@@ -225,8 +235,16 @@ impl<R: Registers, T: Timer> Controller<R, T> {
             }
             // azx_probe_continue retries azx_codec_configure only while
             // bus->codec_mask names a codec: none reported, or none left
-            // once the silent ones were dropped, is final at once.
-            if attempt == limit || self.codec_mask == 0 {
+            // once the silent ones were dropped, is final at once. One
+            // exception: under a retry policy, codecs the controller did
+            // report that only timed out their vendor ID read are tried
+            // again after the full link reset below, which reads the
+            // reported codecs anew. An AMD desktop (1022:15e3 with one
+            // ALC897) found its codec on one boot and timed it out on the
+            // next, which left that boot without sound.
+            let retry_silent =
+                self.codec_mask == 0 && reported != 0 && only_timeouts && !self.command_poisoned;
+            if attempt == limit || (self.codec_mask == 0 && !retry_silent) {
                 return Err(DiscoveryFailure {
                     attempts: attempt,
                     error,
