@@ -99,7 +99,7 @@ fn on(option: &str) -> bool {
     value(option) == "on"
 }
 
-fn forks() -> [Fork; 30] {
+fn forks() -> [Fork; 31] {
     [
         Fork {
             valid: &["--acpi-hardware"],
@@ -351,6 +351,16 @@ fn forks() -> [Fork; 30] {
             set: |o, _| o.io_cstates = true,
             bad: &[],
             duplicate: None,
+        },
+        Fork {
+            valid: &["--log-more 4"],
+            set: |o, _| o.log_more = Some(4),
+            bad: &[
+                ("--log-more", Error::LogMore),
+                ("--log-more 0", Error::LogMore),
+                ("--log-more 99", Error::LogMore),
+            ],
+            duplicate: Some(Error::DuplicateLogMore),
         },
     ]
 }

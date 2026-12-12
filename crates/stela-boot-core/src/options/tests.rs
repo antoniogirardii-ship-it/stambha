@@ -230,6 +230,25 @@ fn usb_audio_comes_before_hd_audio_only_when_asked_and_only_with_sound() {
 }
 
 #[test]
+fn log_more_scales_the_budget_from_one_to_sixteen() {
+    assert_eq!(System::parse("--system").unwrap().log_more(), 1);
+    let more = System::parse("--system --log-more 8").unwrap();
+    assert_eq!(more.log_more(), 8);
+    assert!(alloc::format!("{more}").contains("--log-more 8"));
+    for (text, error) in [
+        ("--system --log-more", Error::LogMore),
+        ("--system --log-more 0", Error::LogMore),
+        ("--system --log-more 17", Error::LogMore),
+        (
+            "--system --log-more 2 --log-more 2",
+            Error::DuplicateLogMore,
+        ),
+    ] {
+        assert_eq!(System::parse(text).unwrap_err(), error, "{text}");
+    }
+}
+
+#[test]
 fn the_refill_cap_is_the_engines_unless_given() {
     assert_eq!(System::parse("--system").unwrap().refill_cap(), None);
     for (text, pages) in [

@@ -308,6 +308,14 @@ pub const INSTALL_PIECES_FILE: &str = "install-pieces.bin";
 fn inputs(options: &[u8], mut volume: FileSystem) -> Result<Inputs> {
     let text = core::str::from_utf8(options).map_err(|_| refuse!("stela.cfg is not UTF-8"))?;
     let system = System::parse(text).map_err(stela_boot_core::options::Error::message)?;
+    // As early as the line is known, so the drivers' start is kept too.
+    if system.log_more() > 1 {
+        stela_boot_core::log_budget::set_scale(system.log_more());
+        crate::output::arguments(format_args!(
+            "LOG MORE every family's log budget is {} times its own (--log-more)\n",
+            system.log_more()
+        ));
+    }
     #[cfg(not(feature = "diagnostics"))]
     if system.diagnostic_option().is_some() {
         return Err(refuse!("diagnostic options require a diagnostics build"));
