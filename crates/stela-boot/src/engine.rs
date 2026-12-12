@@ -268,9 +268,13 @@ fn development_hardware_model(tree: &mut DeviceTree) -> Result<String> {
 
 impl Options {
     fn parse(text: &str) -> Result<Self> {
+        let system =
+            System::parse_resolved(text).map_err(stela_boot_core::options::Error::message)?;
+        // The relocated engine has its own statics: the loader's scale is
+        // not its own, so it takes the line's again.
+        stela_boot_core::log_budget::set_scale(system.log_more());
         Ok(Self {
-            system: System::parse_resolved(text)
-                .map_err(stela_boot_core::options::Error::message)?,
+            system,
             ram_bytes: 0,
             dram_bytes: 0,
         })
