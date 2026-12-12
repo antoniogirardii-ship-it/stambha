@@ -61,6 +61,18 @@ const GUEST: &[u8] = b"GUEST|";
 /// What a family may write each second after its burst: above any one
 /// family's steady rate outside the heartbeat.
 pub const RATE_BYTES_PER_SECOND: i64 = 256;
+/// The factor every family's burst and refill are multiplied by
+/// (`--log-more N`): 1 unless a diagnostic boot asks for more.
+static SCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+/// Multiplies every family's budget by `factor` from now on (`--log-more`).
+pub fn set_scale(factor: u32) {
+    SCALE.store(factor.max(1), core::sync::atomic::Ordering::Relaxed);
+}
+
+fn scale() -> i64 {
+    i64::from(SCALE.load(core::sync::atomic::Ordering::Relaxed))
+}
 /// A family thinned this long without its bucket filling again ...
 pub const LONG_SECONDS: u64 = 600;
 /// ... gets this rate until it does: about 0.12 MB an hour.
@@ -198,10 +210,11 @@ pub fn family(start: &[u8]) -> Key {
 
 /// What `key`'s family may write at once.
 fn burst(key: &Key) -> i64 {
-    match key.as_bytes() == GUEST {
-        true => GUEST_BURST_BYTES,
-        false => BURST_BYTES,
-    }
+    scale()
+        * match key.as_bytes() == GUEST {
+            true => GUEST_BURST_BYTES,
+            false => BURST_BYTES,
+        }
 }
 
 /// One family's bucket and what it left out since its count was last said.
@@ -245,7 +258,7 @@ impl Bucket {
                 LONG_RATE_BYTES_PER_SECOND
             }
             _ => RATE_BYTES_PER_SECOND,
-        };
+        } * scale();
         let elapsed = now.saturating_sub(self.at).min(1 << 32) as i64;
         let gained = elapsed * rate + self.remainder;
         self.tokens = (self.tokens + gained / 1000).min(self.burst);
@@ -284,7 +297,7 @@ impl Bucket {
                     LONG_RATE_BYTES_PER_SECOND
                 }
                 _ => RATE_BYTES_PER_SECOND,
-            },
+            } * scale(),
         );
         self.lines = 0;
         self.bytes = 0;

@@ -493,6 +493,14 @@ pub const SHARE_ALIASES: &str = "--share-aliases";
 /// engine's refill after the guest's whole TLB flushes. A hand-written
 /// opt-in setup never writes, so the options revision stays 13.
 pub const REFILL_CAP: &str = "--refill-cap";
+/// Each log family's budget times N (`--log-more N`, 1 to [`LOG_MORE_MOST`]):
+/// a diagnostic boot whose repeated lines are thinned that much later,
+/// for a log that says everything at once. The log file is a ring, so a
+/// boot with it keeps less of its start; fork option, never written by
+/// setup.
+pub const LOG_MORE: &str = "--log-more";
+/// [`LOG_MORE`]'s bound.
+pub const LOG_MORE_MOST: u32 = 16;
 /// [`REFILL_CAP`]'s bound: the engine's fill log.
 pub const REFILL_CAP_PAGES: usize = 8192;
 
@@ -915,6 +923,8 @@ pub struct System {
     /// [`REFILL_CAP`]'s pages, unset where the line has none
     /// ([`Self::refill_cap`]).
     pub refill_cap: Option<usize>,
+    /// [`LOG_MORE`]'s factor, unset where the line has none.
+    pub log_more: Option<u32>,
     /// A read-only bring-up boot ([`CORE_TRIAL`]).
     pub core_trial: bool,
     /// Run tier 2 ([`TIER2`]): `Some(true)` for `on`, `Some(false)` for
@@ -1112,6 +1122,7 @@ impl Default for System {
             tlbi_verify_check: false,
             share_aliases: None,
             refill_cap: None,
+            log_more: None,
             core_trial: false,
             tier2: None,
             tier2_check: false,
@@ -1355,6 +1366,11 @@ impl System {
     /// ([`REFILL_CAP`]), where the line sets them.
     pub fn refill_cap(&self) -> Option<usize> {
         self.refill_cap
+    }
+
+    /// The log budget's factor ([`LOG_MORE`]), 1 unless given.
+    pub fn log_more(&self) -> u32 {
+        self.log_more.unwrap_or(1)
     }
 
     /// The GPU links' power management: `--gpu-aspm`, else
@@ -1819,6 +1835,7 @@ impl fmt::Display for System {
         )?;
         line.value(I915_GUC, self.i915_guc.map(crate::intel_guc::Setting::name))?;
         line.value(REFILL_CAP, self.refill_cap)?;
+        line.value(LOG_MORE, self.log_more)?;
         line.flag(CORE_TRIAL, self.core_trial)?;
         line.value(TIER2, self.tier2.map(|on| if on { "on" } else { "off" }))?;
         line.flag(TIER2_CHECK, self.tier2_check)?;

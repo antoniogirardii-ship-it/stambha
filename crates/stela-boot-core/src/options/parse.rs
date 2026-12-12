@@ -79,6 +79,15 @@ impl ParseState<'_> {
                     return Err(Error::DuplicateI915Guc);
                 }
             }
+            LOG_MORE => {
+                let factor = value()
+                    .and_then(|word| word.parse::<u32>().ok())
+                    .filter(|factor| (1..=LOG_MORE_MOST).contains(factor))
+                    .ok_or(Error::LogMore)?;
+                if options.log_more.replace(factor).is_some() {
+                    return Err(Error::DuplicateLogMore);
+                }
+            }
             REFILL_CAP => {
                 let pages = value()
                     .and_then(|word| word.parse::<usize>().ok())
