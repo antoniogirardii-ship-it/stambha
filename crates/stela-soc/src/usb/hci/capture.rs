@@ -570,6 +570,24 @@ mod tests {
         );
     }
 
+    /// Apple's multi-core scan commands show whole; another vendor command
+    /// stays hidden.
+    #[test]
+    fn apples_scan_commands_show_and_other_vendor_commands_hide() {
+        let parameters = [0x37, 0xfe, 12, 1, 1, 1, 0x21, 1, 0, 0xe0, 1, 0x30, 0, 0, 0];
+        let captured = Captured::new(Direction::FromGuest, Kind::Command, &parameters);
+        assert_eq!(
+            captured.to_string(),
+            "> cmd 37 fe 0c 01 01 01 21 01 00 e0 01 30 00 00 00"
+        );
+        let enable = [0x29, 0xfe, 9, 3, 1, 0, 0, 1, 0, 0, 0, 0];
+        let captured = Captured::new(Direction::FromGuest, Kind::Command, &enable);
+        assert!(!captured.to_string().contains("xx"), "{captured}");
+        let other = [0xe9, 0xfc, 2, 0x01, 0x42];
+        let captured = Captured::new(Direction::FromGuest, Kind::Command, &other);
+        assert_eq!(captured.to_string(), "> cmd e9 fc 02 xx xx");
+    }
+
     /// Extended inquiry data with a structure whose length runs past the
     /// data's end: from there no structure's start can be trusted, so it
     /// and all after it stay hidden, a plain type's data too.

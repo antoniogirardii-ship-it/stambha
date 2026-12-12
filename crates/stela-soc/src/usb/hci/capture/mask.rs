@@ -39,6 +39,12 @@ const PLAIN_COMMANDS: &[u16] = &[
     0x0401, 0x0402, 0x0406, 0x080f, 0x0c01, 0x0c03, 0x0c16, 0x0c18, 0x0c1a, 0x0c1c, 0x0c1e, 0x0c20,
     0x0c24, 0x0c26, 0x0c31, 0x0c33, 0x0c35, 0x0c43, 0x0c45, 0x0c47, 0x0c56, 0x0c5b, 0x0c63, 0x0c6d,
     0x1004, 0x2001, 0x200a, 0x200b, 0x200c, 0x200e, 0x2010,
+    // Apple's multi-core LE scan parameters, enable and duplicate wipe
+    // (`super::super::model`): address types, filter policy, cores, scan
+    // types, intervals and windows. bluetoothd's LE connections start from
+    // them (0.6.5 test of 2026-12-11: the MX Master's pairing went from
+    // the accept list to a scan, no LE Create Connection), so they show.
+    0xfe29, 0xfe2a, 0xfe37,
 ];
 
 /// Commands whose return parameters, past the status, say nothing of anyone.
