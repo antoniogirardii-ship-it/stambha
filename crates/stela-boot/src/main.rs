@@ -30,6 +30,7 @@ mod console;
 mod cpu;
 mod engine;
 mod entropy;
+mod extra_options;
 mod file_kind;
 mod firmware;
 mod handoff;
@@ -340,6 +341,7 @@ fn main() -> Status {
     let held = system::held_at_start(&options, &pending);
     let choice::Chosen { options, plan } = choice::choose(&mut volume, options, held, &pending);
     pending.replace_plan(plan);
+    let options = extra_options::apply(&mut volume, options);
     status::take_screen(console::Framebuffer::from_firmware());
     if options.starts_with(b"--system") {
         system::boot(options, pending, volume, log, host_firmware, snapshot);
