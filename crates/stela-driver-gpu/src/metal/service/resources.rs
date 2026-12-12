@@ -28,7 +28,7 @@ use crate::metal::{
     timing::{Detail, Phase, Timed},
     vulkan::backend::Backend,
 };
-use alloc::vec::Vec;
+use alloc::{format, string::String, vec::Vec};
 use core::num::NonZeroU64;
 
 /// How many heap nils the platform's log names; the rest only count.
@@ -164,6 +164,7 @@ impl<B: Backend, C: Compiler> Service<B, C> {
         self.device.timing().begin(Timed::NewTexture);
         let descriptor = texture_descriptor(&call.request()?)?;
         let texture = self.device.new_texture(&descriptor)?;
+        self.note_texture_kind("texture", &descriptor);
         let response = self.adopt_texture(call.connection, texture)?;
         call.reply(&response)
     }
@@ -180,6 +181,7 @@ impl<B: Backend, C: Compiler> Service<B, C> {
             min_lod: request.min_lod,
         };
         let texture = self.device.new_texture_view(parent, &view)?;
+        self.note_view_kind(&view);
         let response = self.adopt_texture(call.connection, texture)?;
         call.reply(&response)
     }
@@ -234,6 +236,7 @@ impl<B: Backend, C: Compiler> Service<B, C> {
                 request.bytes_per_row,
             )?
         };
+        self.note_texture_kind("buffer_texture", &descriptor);
         let response = self.adopt_texture(call.connection, texture)?;
         call.reply(&response)
     }
@@ -674,5 +677,85 @@ fn size_and_align(size: SizeAndAlign) -> SizeAndAlignRecord {
     SizeAndAlignRecord {
         size: size.size,
         align: size.align,
+    }
+}
+
+/// The most kinds of texture one boot's log names.
+const TEXTURE_KINDS: usize = 160;
+
+impl<B: Backend, C: Compiler> Service<B, C> {
+    /// Names each kind of texture once a boot: its format, how Stambha
+    /// holds it on this GPU (exact, decoded blocks, rotated, padded,
+    /// extended range), type, usage, storage and swizzle. Striped icons and
+    /// missing glyphs come from a format held other than exactly, or a
+    /// swizzle or usage path, which this census shows at the first boot.
+    fn note_texture_kind(&mut self, what: &str, descriptor: &TextureDescriptor) {
+        use core::fmt::Write;
+        let description = descriptor.pixel_format.describe();
+        let mut kind = format!(
+            "TEXTURE KIND {what} {:?} {:?}",
+            descriptor.pixel_format, descriptor.texture_type
+        );
+        let _ = match description.realization {
+            Ok(realization) => write!(
+                kind,
+                " held={:?}{}",
+                realization.encoding,
+                if realization.is_identity() {
+                    ""
+                } else {
+                    " realization_swizzle"
+                }
+            ),
+            Err(unrealized) => write!(kind, " unrealized={unrealized:?}"),
+        };
+        let _ = write!(
+            kind,
+            " usage={:?} options={:?}",
+            descriptor.usage, descriptor.options
+        );
+        if descriptor.swizzle != SwizzleChannels::IDENTITY {
+            let _ = write!(kind, " swizzle={:?}", descriptor.swizzle);
+        }
+        if descriptor.sample_count > 1 {
+            let _ = write!(kind, " samples={}", descriptor.sample_count);
+        }
+        if descriptor.mipmap_level_count > 1 {
+            kind.push_str(" mipmapped");
+        }
+        self.note_kind(kind);
+    }
+
+    /// [`Self::note_texture_kind`] for a view: its format and swizzle.
+    fn note_view_kind(&mut self, view: &TextureViewDescriptor) {
+        use core::fmt::Write;
+        let mut kind = format!(
+            "TEXTURE KIND view {:?} {:?}",
+            view.pixel_format, view.texture_type
+        );
+        if let Ok(realization) = view.pixel_format.describe().realization {
+            let _ = write!(kind, " held={:?}", realization.encoding);
+        }
+        if view.swizzle != SwizzleChannels::IDENTITY {
+            let _ = write!(kind, " swizzle={:?}", view.swizzle);
+        }
+        self.note_kind(kind);
+    }
+
+    fn note_kind(&mut self, kind: String) {
+        if self.texture_kinds_noted.len() >= TEXTURE_KINDS
+            || !self.texture_kinds_noted.insert(kind.clone())
+        {
+            return;
+        }
+        let count = self.texture_kinds_noted.len();
+        let kind = format!("{kind} (kind {count} of at most {TEXTURE_KINDS})");
+        match self.noted.as_mut() {
+            Some(noted) => {
+                noted.push_str("; ");
+                noted.push_str(&kind);
+            }
+            None => self.noted = Some(kind),
+        }
     }
 }
