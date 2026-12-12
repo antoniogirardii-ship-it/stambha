@@ -121,6 +121,12 @@ pub const TRACED_COMMANDS: u16 = 48;
 /// daemon that restarts begins each bring-up with one and need not
 /// configure the function again.
 const TRACED_BRING_UPS: u8 = 4;
+/// LE Add Device To Accept List (7.8.16): macOS sends it when it means to
+/// connect a device, minutes after the bring-up's trace and capture ended.
+const LE_ADD_TO_ACCEPT_LIST: u16 = 0x2011;
+/// Accept-list additions that start the trace and the capture again in a
+/// boot, so a pairing late in the boot is in the log.
+pub const PAIRING_TRACES: u8 = 4;
 /// Parameter bytes a traced command shows, masked as the capture masks them
 /// (`capture`): an address keeps its last byte and vendor half, and names,
 /// keys, vendor parameters and anything no rule names are `xx`.
@@ -157,6 +163,10 @@ pub enum Traced {
     /// captures (`capture::CAPTURED_CONFIGURATIONS`), or another came after
     /// it.
     CaptureOver,
+    /// The guest added a device to the LE accept list, as it does to
+    /// connect one: the trace and the capture start again
+    /// ([`PAIRING_TRACES`] times a boot).
+    Pairing,
 }
 
 /// The event that answered a traced command.
@@ -264,6 +274,9 @@ impl core::fmt::Display for Traced {
                 "capture ends after {} packets until the next configuration",
                 capture::CAPTURED_PACKETS
             ),
+            Self::Pairing => f.write_str(
+                "trace and capture start again: the guest adds a device to the LE accept list",
+            ),
             Self::CaptureOver => write!(
                 f,
                 "capture ends for this boot: at most {} packets of each of its first {} \
@@ -369,6 +382,9 @@ struct State {
     configured: u8,
     /// HCI Resets that may still start the trace again.
     bring_ups: u8,
+    /// Accept-list additions that may still start the trace and the
+    /// capture again ([`PAIRING_TRACES`]).
+    pairings: u8,
     /// Every packet, once the owner asks (`--bluetooth-trace`).
     capture: capture::Capture,
     /// The bridge, when a host controller is lent behind the module.
@@ -536,6 +552,7 @@ impl Hci {
                 now: 0,
                 trace: Vec::new(),
                 tracing: 0,
+                pairings: PAIRING_TRACES,
                 configured: 0,
                 bring_ups: 0,
                 capture: capture::Capture::default(),
@@ -781,9 +798,9 @@ impl State {
     }
 
     fn modeled_command(&mut self, packet: &[u8]) {
-        let Some(model) = self.model.as_mut() else {
+        if self.model.is_none() {
             return;
-        };
+        }
         self.counters.commands += 1;
         if !model::implements(u16::from_le_bytes([packet[0], packet[1]])) {
             self.counters.unknown += 1;
@@ -793,6 +810,9 @@ impl State {
             self.bring_ups -= 1;
             self.tracing = TRACED_COMMANDS;
         }
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
         let events = model.command(packet, self.now);
         if self.tracing > 0 {
             self.tracing -= 1;
@@ -812,11 +832,22 @@ impl State {
         events.into_iter().for_each(|e| self.event(e));
     }
 
+    /// An accept-list addition starts the trace and the capture again, the
+    /// first [`PAIRING_TRACES`] times, when the capture was asked for.
+    fn pairing(&mut self, opcode: u16) {
+        if opcode != LE_ADD_TO_ACCEPT_LIST || self.pairings == 0 || !self.capture.refill() {
+            return;
+        }
+        self.pairings -= 1;
+        self.tracing = TRACED_COMMANDS;
+        self.trace(Traced::Pairing);
+    }
+
     /// A command for the bridge, traced once its answer reaches the guest.
     fn bridged_command(&mut self, packet: &[u8]) {
-        let Some(lent) = self.bridge.as_mut() else {
+        if self.bridge.is_none() {
             return;
-        };
+        }
         let opcode = u16::from_le_bytes([packet[0], packet[1]]);
         self.counters.commands += 1;
         self.counters.unknown += u64::from(!model::implements(opcode));
@@ -824,6 +855,9 @@ impl State {
             self.bring_ups -= 1;
             self.tracing = TRACED_COMMANDS;
         }
+        let Some(lent) = self.bridge.as_mut() else {
+            return;
+        };
         let traced = self.tracing > 0;
         if traced {
             self.tracing -= 1;
@@ -932,12 +966,14 @@ impl State {
         {
             return Err(Stall);
         }
+        let opcode = u16::from_le_bytes([low, high]);
+        // Before the capture, which then holds the addition itself.
+        self.pairing(opcode);
         self.captured(
             capture::Direction::FromGuest,
             capture::Kind::Command,
             packet,
         );
-        let opcode = u16::from_le_bytes([low, high]);
         let vendor = opcode >> 10 == VENDOR_GROUP;
         if self.model.is_some() {
             // The module answers the Broadcom commands it models.
@@ -1766,6 +1802,33 @@ mod tests {
     /// A packet longer than the capture shows keeps its first bytes and
     /// counts the rest; a host controller's packets are captured as they
     /// reach the guest.
+    #[test]
+    fn an_accept_list_addition_starts_the_capture_again() {
+        use capture::CAPTURED_PACKETS;
+        let mut hci = modeled();
+        hci.capture();
+        for _ in 0..usize::from(CAPTURED_PACKETS) / 2 {
+            command(&mut hci, &[0x09, 0x10, 0]).unwrap();
+            read(&mut hci, EVENTS, EVENT_PACKET);
+        }
+        hci.take_captured();
+        assert_eq!(hci.take_trace().last(), Some(&Traced::CaptureEnded));
+        let add = [0x11, 0x20, 7, 1, 0x82, 0, 0, 0x60, 0xea, 0xec];
+        for round in 0..=PAIRING_TRACES {
+            command(&mut hci, &add).unwrap();
+            read(&mut hci, EVENTS, EVENT_PACKET);
+            // The command itself and its answer; the fifth is still within
+            // the fourth's budget, which it does not start again.
+            assert_eq!(hci.take_captured().len(), 2, "{round}");
+            let again = round < PAIRING_TRACES;
+            assert_eq!(
+                hci.take_trace().contains(&Traced::Pairing),
+                again,
+                "{round}"
+            );
+        }
+    }
+
     #[test]
     fn a_captured_packet_keeps_its_first_bytes_and_counts_the_rest() {
         use capture::{CAPTURED_BYTES, Captured, Direction, Kind};

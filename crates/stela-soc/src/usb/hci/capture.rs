@@ -301,6 +301,16 @@ impl Capture {
         self.over().then_some(End::Boot)
     }
 
+    /// Starts this configuration's budget again, for a pairing the bring-up's
+    /// capture ended before; `false` where the owner did not ask for it.
+    pub(super) fn refill(&mut self) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.left = CAPTURED_PACKETS;
+        true
+    }
+
     pub(super) fn take(&mut self) -> Vec<Captured> {
         core::mem::take(&mut self.held)
     }
