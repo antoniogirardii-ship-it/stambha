@@ -277,6 +277,18 @@ refuse_global(struct stela_air_metadata *t, LLVMValueRef global)
    return false;
 }
 
+/* A definition no other module's can replace: an external one, which a
+ * library's own functions read as written, or an ODR one, which every copy
+ * holds the same. Tint, Chrome's and Discord's WebGPU compiler, writes
+ * `constant int tint_volatile_zero = 0;` as an external constant. A weak
+ * definition another could replace, and a declaration, stay refused. */
+static bool
+defined_once(LLVMLinkage linkage)
+{
+   return linkage == LLVMExternalLinkage || linkage == LLVMLinkOnceODRLinkage ||
+          linkage == LLVMWeakODRLinkage;
+}
+
 /* Threadgroup memory is an internal AS3 global, undefined or zeroed as
  * Apple's compiler gives atomics, which Metal never initializes; constant
  * data is an initialized internal or private AS2 constant, or a global
@@ -297,6 +309,7 @@ stela_air_metadata_global(struct stela_air_metadata *t, LLVMValueRef global,
                        LLVMIsNull(initializer));
    bool data = ((space == 2 || space == 0) && constant && initializer &&
                 (linkage == LLVMInternalLinkage || linkage == LLVMPrivateLinkage)) ||
+               (space == 2 && constant && initializer && defined_once(linkage)) ||
                (t->constructed && stela_air_metadata_constructed(global));
    if ((!threadgroup && !data) || LLVMIsThreadLocal(global) || LLVMIsExternallyInitialized(global) ||
        (section && *section))
