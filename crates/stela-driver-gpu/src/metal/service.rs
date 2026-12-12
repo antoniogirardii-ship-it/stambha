@@ -493,6 +493,8 @@ pub struct Service<B: Backend, C: Compiler> {
     /// The pipelines whose unlinked fragment inputs the log named, by
     /// their log line ([`Self::note_unlinked_varyings`]).
     unlinked_noted: alloc::collections::BTreeSet<String>,
+    /// The kinds of texture the log named once each ([`Self::note_texture_kind`]).
+    texture_kinds_noted: alloc::collections::BTreeSet<String>,
     /// The platform's ticks a reopened device's first submission has to
     /// signal in before it serves ([`Self::check_reopened`]).
     first_work_ticks: Option<u64>,
@@ -547,6 +549,7 @@ impl<B: Backend, C: Compiler> Service<B, C> {
             early_losses: 0,
             given_up: None,
             unlinked_noted: alloc::collections::BTreeSet::new(),
+            texture_kinds_noted: alloc::collections::BTreeSet::new(),
             first_work_ticks: None,
             probing: None,
         }
