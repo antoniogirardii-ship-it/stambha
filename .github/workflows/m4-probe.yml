@@ -2,15 +2,13 @@ name: m4-probe
 on:
   push:
     branches: [tools/m4-probe]
+permissions:
+  contents: write
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Due Mac diversi: vince il primo libero. Su Intel si compila
-        # comunque per Apple Silicon (arm64).
-        os: [macos-15-intel, macos-15]
-    runs-on: ${{ matrix.os }}
+    # Su Intel si compila comunque per Apple Silicon (arm64); i runner Apple
+    # Silicon sono spesso tutti occupati.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Compila il programma di prova (Apple Silicon)
@@ -18,10 +16,12 @@ jobs:
           swiftc -O -target arm64-apple-macos13 prove.swift -o prove-m4
           codesign -s - -f prove-m4
           file prove-m4
-      - name: Prova sul runner (solo controllo, solo su Apple Silicon)
-        if: runner.arch == 'ARM64'
-        run: for n in 1 2 3 4 5 6 7 8 9 10; do ./prove-m4 "$n" || true; done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: prove-m4-${{ matrix.os }}
-          path: prove-m4
+      - name: Salva il programma nel ramo, in base64
+        run: |
+          base64 -i prove-m4 -o prove-m4.b64
+          shasum -a 256 prove-m4 > prove-m4.sha256
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add prove-m4.b64 prove-m4.sha256
+          git commit -m "build: prove-m4 [skip ci]"
+          git push
