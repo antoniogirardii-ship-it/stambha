@@ -593,9 +593,12 @@ mod tests {
         let enable = [0x29, 0xfe, 9, 3, 1, 0, 0, 1, 0, 0, 0, 0];
         let captured = Captured::new(Direction::FromGuest, Kind::Command, &enable);
         assert!(!captured.to_string().contains("xx"), "{captured}");
-        let other = [0xe9, 0xfc, 2, 0x01, 0x42];
+        let sub = [0xe9, 0xfc, 2, 0x01, 0x42];
+        let captured = Captured::new(Direction::FromGuest, Kind::Command, &sub);
+        assert_eq!(captured.to_string(), "> cmd e9 fc 02 01 xx");
+        let other = [0xe5, 0xfc, 2, 0x01, 0x42];
         let captured = Captured::new(Direction::FromGuest, Kind::Command, &other);
-        assert_eq!(captured.to_string(), "> cmd e9 fc 02 xx xx");
+        assert_eq!(captured.to_string(), "> cmd e5 fc 02 xx xx");
     }
 
     /// Extended inquiry data with a structure whose length runs past the
