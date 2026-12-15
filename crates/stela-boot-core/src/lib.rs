@@ -32,8 +32,10 @@ pub mod chain_check;
 pub mod chosen_disk;
 pub mod client_fault;
 pub mod console_lines;
+pub mod cpu_balance;
 #[cfg(feature = "native-acpi")]
 pub mod crs;
+pub mod dell;
 pub mod device_memory;
 pub mod disk_speed;
 pub mod dmar;

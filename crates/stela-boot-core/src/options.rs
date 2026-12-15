@@ -39,6 +39,10 @@ pub const MAX_MEDIUM_READ_AHEAD: usize = 16;
 pub const VERIFY_ON_READ: &str = "--verify-on-read";
 pub const UPDATE_RESTORE: &str = mount_interface::UPDATE_RESTORE_OPTION;
 pub const EXTERNAL_DISKS: &str = "--external-disks";
+/// Tether a trusted iPhone's Personal Hotspot into the guest
+/// (`--iphone-tethering`): the phone's USB tethering interface is bound only
+/// with this option, and only beside `--guest-network`.
+pub const IPHONE_TETHERING: &str = "--iphone-tethering";
 pub const NATIVE_CORES: &str = "--native-cores";
 pub const GUEST_PES: &str = "--guest-pes";
 /// The board's code window in MiB (`--code-window MIB`), in place of the
@@ -369,9 +373,10 @@ impl AsusMode {
 /// (`--gpu-aspm off|firmware`): `off` turns ASPM L0s and L1 and every L1 PM
 /// Substate off at both ends of the link at the GPU's claim, as Linux's
 /// `pcie_aspm.policy=performance` does, a test for GPUs that drop off the
-/// bus while the firmware left L1 on. A hand-written opt-in setup never
+/// bus while the firmware left L1 on. A hand-written option setup never
 /// writes, so the options revision stays 13; without it the link keeps
-/// what the firmware set.
+/// what the firmware set, except on the PCs [`GpuAspm::off_by_default`]
+/// names, where `firmware` keeps it.
 pub const GPU_ASPM: &str = "--gpu-aspm";
 
 /// Keeps a GPU without multisampled storage images (Intel's, under ANV)
@@ -413,6 +418,26 @@ pub enum GpuAspm {
 }
 
 impl GpuAspm {
+    /// The PCs whose GPU drops off the bus with its link's L1 on, by the
+    /// SMBIOS system vendor and product name, and what they are called.
+    ///
+    /// LENOVO 82QQ (stambha issue #120, Ryzen 7 5800H and RTX 3050 Mobile):
+    /// three boots with L1 on lost the GPU after 7 to 17 minutes; the two
+    /// with it off ran 15 and 10 minutes, to a restart macOS asked for.
+    const OFF: [(&'static [u8], &'static [u8], &'static str); 1] =
+        [(b"LENOVO", b"82QQ", "Lenovo Yoga Slim 7 Pro 16ACH6")];
+
+    /// The name of the PC with this SMBIOS system `vendor` and `product`
+    /// when its GPU links go without power management unasked.
+    pub fn off_by_default(vendor: &[u8], product: &[u8]) -> Option<&'static str> {
+        use crate::host_identity::smbios_text;
+        let (vendor, product) = (smbios_text(vendor)?, smbios_text(product)?);
+        Self::OFF
+            .iter()
+            .find(|pc| pc.0 == vendor && pc.1 == product)
+            .map(|pc| pc.2)
+    }
+
     const NAMES: [(&'static str, Self); 2] = [("firmware", Self::Firmware), ("off", Self::Off)];
 
     pub fn parse(value: &str) -> Result<Self, Error> {
@@ -964,6 +989,11 @@ pub struct System {
     /// package budget to the integrated GPU
     /// ([`crate::host_performance::INTEL_BALANCED`]).
     pub cpu_balanced: bool,
+    /// Hold Intel cores at their highest level (`--no-cpu-balanced`) where
+    /// a low-power laptop drawing on its integrated GPU takes the balanced
+    /// request by default ([`crate::cpu_balance::decide`]); it wins over
+    /// `--cpu-balanced`.
+    pub no_cpu_balanced: bool,
     /// Let the brightness keys drive the GPU's own Linux backlight
     /// (`BACKLIGHT_RAW`, such as amdgpu's for an OLED panel) instead of
     /// ACPI's `_BCM` wherever it has one, nouveau's too, where without it
@@ -1005,6 +1035,11 @@ pub struct System {
     /// Give the guest a USB Ethernet adapter bridged to a host network
     /// adapter of its own (`--guest-network`).
     pub guest_network: bool,
+    /// Bind a trusted iPhone's USB tethering interface, whose Personal
+    /// Hotspot can then be the guest's network (`--iphone-tethering`). Off
+    /// by default; without it the phone's vendor interface is reported
+    /// unused, as before the driver.
+    pub iphone_tethering: bool,
     /// Give the guest's SMC a battery and AC adapter: the host's
     /// (`--battery`) or a synthetic one (`--test-battery PERCENT,STATE`).
     /// Without either the SMC answers as the Mac mini's.
@@ -1136,6 +1171,7 @@ impl Default for System {
             hle: false,
             hle_off: Vec::new(),
             cpu_balanced: false,
+            no_cpu_balanced: false,
             panel_backlight: false,
             intel_wifi_wide: false,
             no_intel_wifi_wide: false,
@@ -1149,6 +1185,7 @@ impl Default for System {
             usb4_approved: Vec::new(),
             external_disks: false,
             guest_network: false,
+            iphone_tethering: false,
             battery: None,
             ssid: None,
             wifi_key: None,
@@ -1373,10 +1410,13 @@ impl System {
         self.log_more.unwrap_or(1)
     }
 
-    /// The GPU links' power management: `--gpu-aspm`, else
-    /// [`GpuAspm::Firmware`].
-    pub fn gpu_aspm(&self) -> GpuAspm {
-        self.gpu_aspm.unwrap_or_default()
+    /// The GPU links' power management: `--gpu-aspm`, else off on a PC
+    /// [`GpuAspm::off_by_default`] named, else [`GpuAspm::Firmware`].
+    pub fn gpu_aspm(&self, off_by_default: Option<&str>) -> GpuAspm {
+        self.gpu_aspm.unwrap_or(match off_by_default {
+            Some(_) => GpuAspm::Off,
+            None => GpuAspm::Firmware,
+        })
     }
 
     /// Whether the translation pack is preloaded in the background: only
@@ -1763,6 +1803,7 @@ impl fmt::Display for System {
         }
         line.flag(EXTERNAL_DISKS, self.external_disks)?;
         line.flag("--guest-network", self.guest_network)?;
+        line.flag(IPHONE_TETHERING, self.iphone_tethering)?;
         line.flag(BATTERY, self.battery == Some(Battery::Host))?;
         line.value(
             TEST_BATTERY,
@@ -1861,6 +1902,7 @@ impl fmt::Display for System {
             (!self.hle_off.is_empty()).then(|| Routines(&self.hle_off)),
         )?;
         line.flag("--cpu-balanced", self.cpu_balanced)?;
+        line.flag("--no-cpu-balanced", self.no_cpu_balanced)?;
         line.flag("--panel-backlight", self.panel_backlight)?;
         line.flag("--intel-wifi-wide", self.intel_wifi_wide)?;
         line.flag(NO_INTEL_WIFI_WIDE, self.no_intel_wifi_wide)?;

@@ -182,6 +182,7 @@ impl ParseState<'_> {
                 options.hle_off = hle_routines(value().ok_or(Error::HleId)?)?;
             }
             "--cpu-balanced" => options.cpu_balanced = true,
+            "--no-cpu-balanced" => options.no_cpu_balanced = true,
             "--panel-backlight" => options.panel_backlight = true,
             "--intel-wifi-wide" => options.intel_wifi_wide = true,
             NO_INTEL_WIFI_WIDE => options.no_intel_wifi_wide = true,
@@ -376,6 +377,7 @@ impl ParseState<'_> {
                 options.usb_forward.push(device);
             }
             "--guest-network" => options.guest_network = true,
+            IPHONE_TETHERING => options.iphone_tethering = true,
             BATTERY => {
                 if options.battery.replace(Battery::Host).is_some() {
                     return Err(Error::DuplicateBattery);

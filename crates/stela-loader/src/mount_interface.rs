@@ -66,8 +66,9 @@ pub const MARKER_BYTES: usize = MAGIC.len() + 4 * FIELDS;
 /// So do the fork's `--tlbi-keep on|off` and `--tlbi-verify-check`,
 /// hand-written opt-ins that keep the ITLB's contexts across a TLBI of
 /// everything and check what they keep: no line setup writes holds them.
-/// So does the fork's `--gpu-aspm off|firmware`, a hand-written opt-in that
-/// turns the GPU links' ASPM off at the claim: no line setup writes holds it.
+/// So does the fork's `--gpu-aspm off|firmware`, a hand-written option that
+/// turns the GPU links' ASPM off at the claim, or keeps it on a PC that
+/// turns it off unasked: no line setup writes holds it.
 /// So does the fork's `--core-trial`, a hand-written read-only boot of a
 /// USB bundle on RAM-backed disks: no line setup writes holds it.
 /// So do the fork's `--hle` and `--hle-off ID[,ID...]`, hand-written
@@ -86,6 +87,8 @@ pub const MARKER_BYTES: usize = MAGIC.len() + 4 * FIELDS;
 /// So does the fork's `--refill-cap N`, a hand-written A/B setting of the
 /// pages the engine walks again after a guest's TLBI of everything: no
 /// line setup writes holds it.
+/// So does the fork's `--no-cpu-balanced`, a hand-written option that keeps
+/// a low-power Intel laptop's cores at full speed: no line setup writes holds it.
 pub const OPTIONS_REVISION: u32 = 13;
 
 /// The startup choices, beside `stela.cfg` on the ESP.

@@ -1807,6 +1807,10 @@ pub struct Selection<'a> {
     pub usb_disks: &'a [String],
     /// The Wi-Fi network to join; without one a Wi-Fi adapter stays down.
     pub wifi: Option<&'a stela_drivers::net::wifi::network::Network>,
+    /// Bind a trusted iPhone's USB tethering interface
+    /// (`--iphone-tethering`), whose Personal Hotspot can be the guest's
+    /// network.
+    pub iphone_tethering: bool,
     /// With `--external-disks`, the guest hub's free ports, which every disk
     /// left over fills in probe order.
     pub external: Option<usize>,
@@ -1854,6 +1858,7 @@ pub unsafe fn open(
         fdr,
         usb_disks,
         wifi,
+        iphone_tethering,
         external,
         boot_disk,
         device_skips,
@@ -1893,7 +1898,10 @@ pub unsafe fn open(
             &mut dma,
             firmware,
             services,
-            wifi,
+            stela_drivers::probe::NetworkOptions {
+                wifi,
+                iphone_tethering,
+            },
             &mut observer,
         )
     };
@@ -2226,10 +2234,23 @@ pub unsafe fn open(
         devices: core::mem::take(&mut devices.inputs),
         root,
     };
-    let links = super::network::Links {
+    let mut links = super::network::Links {
         devices: core::mem::take(&mut devices.nics),
         root,
     };
+    // The phone's own state line, from its bind: the tethering link says
+    // which receive framing it negotiated and whether the phone has opened
+    // the data path. Only the iPhone is asked, so no other adapter's report
+    // gains a state line.
+    for device in &mut links.devices {
+        let stela_drivers::probe::Adapter::UsbIphone(phone) = device else {
+            continue;
+        };
+        use stela_drivers::net::Link as _;
+        if let Some(state) = phone.diagnostic() {
+            output::arguments(format_args!("USB iphone {}: {state}\n", phone.location));
+        }
+    }
     let usb = super::usb::HostUsb::new(
         core::mem::take(&mut devices.usb_hosts),
         core::mem::take(&mut devices.usb4_hosts),
@@ -2261,7 +2282,8 @@ pub unsafe fn open(
     let not_driven = devices
         .unsupported
         .iter()
-        .filter(|(_, class, _)| class[0] == 0x01)
+        // Mass storage, or an SD and eMMC host.
+        .filter(|(_, class, _)| matches!(class, [0x01, ..] | [0x08, 0x05, _]))
         .map(|(address, _, why)| format!("{address} {why}"))
         .chain(
             devices
