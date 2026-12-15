@@ -75,6 +75,7 @@ use alloc::{collections::VecDeque, vec, vec::Vec};
 use core::fmt;
 
 pub mod acl;
+pub mod autoconnect;
 pub mod l2cap;
 pub mod link;
 pub mod notes;
@@ -343,6 +344,8 @@ pub struct Bridge {
     /// The bridge's own commands waiting for their turn, which come before
     /// the guest's: a refused peer waits on the Connection Accept Timeout.
     own: VecDeque<ChipCommand>,
+    /// `--bluetooth-autoconnect` ([`autoconnect`]).
+    pub autoconnect: autoconnect::Autoconnect,
     /// Peers whose voice link the bridge refused, until the link's end,
     /// which the guest never sees, came.
     refused_voice: VecDeque<[u8; 6]>,
@@ -506,6 +509,7 @@ impl Bridge {
             notes: Vec::new(),
             noted: 0,
             own: VecDeque::new(),
+            autoconnect: autoconnect::Autoconnect::default(),
             refused_voice: VecDeque::new(),
             data_noted: DATA_NOTED,
             counters: Counters::default(),
@@ -680,6 +684,7 @@ impl Bridge {
         if opcode(packet) == WRITE_BD_ADDR && packet.len() == 3 + 6 {
             self.written = packet[3..].try_into().ok();
         }
+        self.autoconnect.guest_command(packet, now);
         let route = policy::forward(packet);
         // A command the model lacks never reaches the shadow: its answer,
         // should the controller give none, is the refusal.
@@ -1013,7 +1018,7 @@ impl Bridge {
                 .collect();
         }
         if let Some(reports) = scan::reports(event) {
-            return self.reports(reports);
+            return self.reports(reports, now);
         }
         if let Some(steps) = self.refuse_voice(event, now) {
             self.counters.dropped += 1;
@@ -1023,18 +1028,56 @@ impl Bridge {
             self.counters.dropped += 1;
             return Vec::new();
         }
+        let own = self.own_connection(event);
+        if own == Some(false) {
+            self.counters.dropped += 1;
+            self.note(Some(notes::autoconnect(
+                &[0; 6],
+                "the connection did not come",
+            )));
+            self.rescan();
+            return self.next(now);
+        }
         let sent = self.follow(event, now);
         self.note(notes::event(event));
         self.counters.passed += 1;
         let mut steps = vec![Step::Guest(event.to_vec())];
         steps.extend(chip_acl(sent));
+        if own == Some(true) {
+            self.rescan();
+            steps.extend(self.next(now));
+        }
         steps
+    }
+
+    /// Whether `event`, an LE Connection Complete, ends the bridge's own
+    /// connection ([`autoconnect`]), and then whether the guest gets it.
+    fn own_connection(&mut self, event: &[u8]) -> Option<bool> {
+        let [
+            LE_META,
+            _,
+            LE_CONNECTION_COMPLETE | LE_ENHANCED_CONNECTION_COMPLETE,
+            status,
+            _,
+            _,
+            _,
+            kind,
+            ref rest @ ..,
+        ] = *event
+        else {
+            return None;
+        };
+        let peer = rest
+            .get(..6)
+            .and_then(|a| a.try_into().ok())
+            .map(|address| autoconnect::Peer { kind, address });
+        self.autoconnect.completed(peer, status)
     }
 
     /// The controller's advertising reports: the guest's while its scan
     /// runs, as the shadow says, and dropped while it does not, such as
     /// those the controller sent before it took a stop.
-    fn reports(&mut self, reports: scan::Reports) -> Vec<Step> {
+    fn reports(&mut self, reports: scan::Reports, now: u64) -> Vec<Step> {
         let c = &mut self.counters;
         if self.shadow.air().scanning.is_none() || reports.events.is_empty() {
             c.dropped += 1;
@@ -1044,7 +1087,44 @@ impl Bridge {
         c.passed += reports.events.len() as u64;
         c.le_reports_forwarded += reports.forwarded;
         c.le_reports_dropped += reports.dropped;
-        guest(reports.events)
+        let heard = reports
+            .events
+            .iter()
+            .find_map(|event| self.autoconnect.heard(event, now));
+        let mut steps = guest(reports.events);
+        if let Some(peer) = heard {
+            steps.extend(self.connect(peer, now));
+        }
+        steps
+    }
+
+    /// `--bluetooth-autoconnect`: the controller stops its scan, which a
+    /// controller may not run beside a connection's start, and connects
+    /// `peer`, the device the guest added to its accept list.
+    fn connect(&mut self, peer: autoconnect::Peer, now: u64) -> Vec<Step> {
+        self.autoconnect.connecting(peer, now);
+        self.note(Some(notes::autoconnect(
+            &peer.address,
+            "heard, connecting it",
+        )));
+        if self.scan.chip.take().is_some() {
+            self.own
+                .push_back(policy::scan_command(scan::SET_SCAN_ENABLE, &[0, 0]));
+        }
+        self.own.push_back(autoconnect::create_connection(peer));
+        self.next(now)
+    }
+
+    /// The bridge's connection ended, made or not: the guest's scan, if it
+    /// still runs, runs on the controller again, as it last started.
+    fn rescan(&mut self) {
+        let (Some(_), Some(running)) = (self.shadow.air().scanning, self.counters.le_last_scan)
+        else {
+            return;
+        };
+        let steps = self.scan.steps(scan::Request::Start(running));
+        self.own.extend(steps.rest);
+        self.scan.chip = Some(running);
     }
 
     /// The shadow ends what the controller's event ends, so that after a
@@ -1129,6 +1209,7 @@ impl Bridge {
                 self.running.retain(|r| *r != Running::Inquiry);
             }
             (RESET, _) if chip.status == 0 => {
+                self.autoconnect.reset();
                 self.running.clear();
                 self.scan.reset();
                 self.acl.reset();
@@ -1252,6 +1333,11 @@ impl Bridge {
         let mut steps = Vec::new();
         if self.pending.as_ref().is_some_and(|p| p.deadline <= now) {
             steps = self.fall(Cause::Timeout, now);
+        }
+        if self.fallen.is_none() && self.autoconnect.overdue(now) {
+            self.autoconnect.cancelled = true;
+            self.own.push_back(autoconnect::cancel());
+            steps.extend(self.next(now));
         }
         let later = self.shadow.advance(now);
         if self.fallen.is_some() {
