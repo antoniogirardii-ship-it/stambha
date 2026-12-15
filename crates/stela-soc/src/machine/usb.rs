@@ -405,6 +405,13 @@ impl AppleDevices {
         }
     }
 
+    /// `--bluetooth-autoconnect` on the lent controller's bridge.
+    pub fn bluetooth_autoconnect(&mut self) {
+        if let Some(hci) = self.usb_bluetooth() {
+            hci.autoconnect();
+        }
+    }
+
     /// The Bluetooth packets captured since they were last taken.
     pub fn bluetooth_captured(&mut self) -> Vec<UsbBluetoothCaptured> {
         self.usb_bluetooth()

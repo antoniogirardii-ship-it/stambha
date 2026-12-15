@@ -141,6 +141,11 @@ pub const WIFI_COUNTRY: &str = "--wifi-country";
 pub const WIFI_PREFER: &str = "--wifi-prefer";
 pub const USB4_APPROVE: &str = "--usb4-approve";
 pub const BLUETOOTH_TRACE: &str = "--bluetooth-trace";
+/// An experiment, with a lent controller: the bridge connects the LE
+/// device macOS adds to its accept list when the controller hears it, as
+/// an Apple controller seems to (`stela_soc::usb::hci::bridge::autoconnect`).
+/// Fork option, never written by setup.
+pub const BLUETOOTH_AUTOCONNECT: &str = "--bluetooth-autoconnect";
 pub const BLUETOOTH_LEND: &str = "--bluetooth-lend";
 /// Presents the guest Apple's PCIe root complex with the BCM4387 Wi-Fi
 /// function on port 0, so macOS's own Wi-Fi drivers bind, whatever the
@@ -839,6 +844,8 @@ pub struct System {
     /// vendor half and last byte, names, payloads and keys are hidden. A raw
     /// capture is not offered.
     pub bluetooth_trace: bool,
+    /// [`BLUETOOTH_AUTOCONNECT`].
+    pub bluetooth_autoconnect: bool,
     /// Lend the host's Bluetooth controller to the guest behind the model of
     /// Apple's module, which answers its vendor commands and takes over
     /// when the host's fails or stalls (`--bluetooth-lend`). Without it the
@@ -1126,6 +1133,7 @@ impl Default for System {
             input: false,
             trackpad: None,
             bluetooth_trace: false,
+            bluetooth_autoconnect: false,
             bluetooth_lend: false,
             wifi_native: false,
             wifi_native_port: false,
@@ -1828,6 +1836,7 @@ impl fmt::Display for System {
         line.value(TRACKPAD, self.trackpad.map(GuestTrackpad::name))?;
         line.flag(BLUETOOTH_LEND, self.bluetooth_lend)?;
         line.flag(BLUETOOTH_TRACE, self.bluetooth_trace)?;
+        line.flag(BLUETOOTH_AUTOCONNECT, self.bluetooth_autoconnect)?;
         line.flag(WIFI_NATIVE, self.wifi_native)?;
         line.flag(WIFI_NATIVE_PORT, self.wifi_native_port)?;
         line.flag(NO_WIFI_NATIVE, self.no_wifi_native)?;

@@ -150,6 +150,8 @@ pub struct HostBluetooth {
     trace: Vec<UsbBluetoothTrace>,
     /// Whether the function is still to be asked for its capture.
     capture: bool,
+    /// Whether the bridge is still to be told `--bluetooth-autoconnect`.
+    autoconnect: bool,
     /// The packets it captured, to report.
     captured: Vec<UsbBluetoothCaptured>,
     /// Whether the controller is lent behind Apple's module.
@@ -335,6 +337,7 @@ impl HostBluetooth {
             reported_commands: 0,
             trace: Vec::new(),
             capture: false,
+            autoconnect: false,
             captured: Vec::new(),
             lent: false,
             lend: None,
@@ -362,6 +365,7 @@ impl HostBluetooth {
             reported_commands: 0,
             trace: Vec::new(),
             capture: false,
+            autoconnect: false,
             captured: Vec::new(),
             lent: false,
             lend: None,
@@ -419,6 +423,15 @@ impl HostBluetooth {
             }
         };
         guest.capture = options.bluetooth_trace;
+        guest.autoconnect = options.bluetooth_autoconnect && guest.lent;
+        if options.bluetooth_autoconnect {
+            let line = if guest.lent {
+                "BLUETOOTH AUTOCONNECT on: the bridge connects the LE device macOS adds to its accept list when the controller hears it (experiment)\n"
+            } else {
+                "BLUETOOTH AUTOCONNECT off: it needs a lent controller (--bluetooth-lend)\n"
+            };
+            output::arguments(format_args!("{line}"));
+        }
         if guest.capture {
             let line = stela_boot_core::guest_bluetooth::TRACE_LINE;
             output::arguments(format_args!("{line}"));
@@ -474,6 +487,9 @@ impl HostBluetooth {
         // can configure the function.
         if core::mem::take(&mut self.capture) {
             devices.bluetooth_capture();
+        }
+        if core::mem::take(&mut self.autoconnect) {
+            devices.bluetooth_autoconnect();
         }
         self.trace.extend(devices.bluetooth_trace());
         self.captured.extend(devices.bluetooth_captured());

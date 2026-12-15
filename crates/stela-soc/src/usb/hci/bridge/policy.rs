@@ -394,6 +394,14 @@ const _: () = {
 pub struct ChipCommand(Vec<u8>);
 
 impl ChipCommand {
+    /// The bridge's own command `opcode` with `parameters`.
+    pub fn new(opcode: u16, parameters: &[u8]) -> Self {
+        let mut packet = opcode.to_le_bytes().to_vec();
+        packet.push(parameters.len() as u8);
+        packet.extend_from_slice(parameters);
+        Self(packet)
+    }
+
     pub fn opcode(&self) -> u16 {
         u16::from_le_bytes([self.0[0], self.0[1]])
     }

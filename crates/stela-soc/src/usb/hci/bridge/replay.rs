@@ -739,3 +739,70 @@ fn without_a_lent_controller_the_model_alone_answers_as_before() {
     assert!(rig.chip.received.is_empty(), "no host controller");
     assert_eq!(rig.hci.bridge_counters(), None);
 }
+
+/// `--bluetooth-autoconnect`: bluetoothd adds the mouse to its accept list,
+/// clears it and scans, as it does on this board, and never connects; the
+/// bridge hears the mouse, stops the controller's scan, connects it, and
+/// macOS gets the LE Connection Complete; then the scan runs again.
+#[test]
+fn with_autoconnect_the_bridge_connects_the_device_macos_added_and_scans_again() {
+    let air = advertisers();
+    let mouse = air[0].address;
+    let mut chip = Chip::new();
+    chip.advertisers = air;
+    let mut rig = Rig::started(chip);
+    rig.hci.autoconnect();
+    let mut add = packet(0x2011, &[1]);
+    add[2] = 7;
+    add.extend_from_slice(&mouse);
+    rig.command(&add);
+    rig.command(&packet(0x2010, &[]));
+    rig.command(&MAIN_CORE);
+    let sent = rig.chip.received.len();
+    let mut events = rig.command(&SCAN_START);
+    events.extend(rig.run(200));
+    let connect = rig.chip.received[sent..]
+        .iter()
+        .position(|p| opcode(p) == 0x200d)
+        .expect("the bridge connects the mouse");
+    let to_chip: Vec<_> = rig.chip.received[sent..]
+        .iter()
+        .map(|p| opcode(p))
+        .collect();
+    assert_eq!(
+        to_chip[connect - 1],
+        0x200c,
+        "the scan stops first: {to_chip:04x?}"
+    );
+    assert_eq!(&rig.chip.received[sent + connect][3 + 6..3 + 12], &mouse);
+    let complete = events
+        .iter()
+        .find(|e| e[0] == 0x3e && e[2] == 0x01)
+        .expect("macOS gets the LE Connection Complete");
+    assert_eq!(complete[3], 0, "{complete:02x?}");
+    assert_eq!(
+        rig.chip.received.last().map(|p| opcode(p)),
+        Some(0x200c),
+        "the scan runs again"
+    );
+    assert!(rig.chip.scanning.is_some());
+    assert_eq!(rig.hci.fallback(), None);
+}
+
+/// Without the option the bridge connects nothing.
+#[test]
+fn without_autoconnect_an_added_device_is_not_connected() {
+    let air = advertisers();
+    let mouse = air[0].address;
+    let mut chip = Chip::new();
+    chip.advertisers = air;
+    let mut rig = Rig::started(chip);
+    let mut add = packet(0x2011, &[1]);
+    add[2] = 7;
+    add.extend_from_slice(&mouse);
+    rig.command(&add);
+    rig.command(&MAIN_CORE);
+    rig.command(&SCAN_START);
+    rig.run(200);
+    assert!(!rig.chip.received.iter().any(|p| opcode(p) == 0x200d));
+}

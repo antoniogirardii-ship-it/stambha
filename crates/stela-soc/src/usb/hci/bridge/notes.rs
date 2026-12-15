@@ -276,6 +276,11 @@ fn link_event(code: u8, p: &[u8]) -> Option<Note> {
 
 /// The line for a voice link of `link` type (0 SCO, 2 eSCO) that `address`
 /// asked for, which the bridge refused on the controller.
+/// `--bluetooth-autoconnect`'s step `what` with `address`'s device.
+pub fn autoconnect(address: &[u8], what: &str) -> Note {
+    Note(format!("autoconnect: peer={} {what}", peer(address)))
+}
+
 pub fn voice_refused(address: &[u8], link: u8) -> Note {
     let kind = match link {
         0 => "SCO",

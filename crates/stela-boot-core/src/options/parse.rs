@@ -338,6 +338,7 @@ impl ParseState<'_> {
                 }
             }
             BLUETOOTH_TRACE => options.bluetooth_trace = true,
+            BLUETOOTH_AUTOCONNECT => options.bluetooth_autoconnect = true,
             BLUETOOTH_LEND => options.bluetooth_lend = true,
             WIFI_NATIVE => options.wifi_native = true,
             WIFI_NATIVE_PORT => options.wifi_native_port = true,

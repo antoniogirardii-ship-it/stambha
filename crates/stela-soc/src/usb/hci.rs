@@ -660,6 +660,14 @@ impl Hci {
         self.state.capture.enable(configured);
     }
 
+    /// `--bluetooth-autoconnect`: the bridge connects the LE device the
+    /// guest adds to its accept list ([`bridge::autoconnect`]).
+    pub fn autoconnect(&mut self) {
+        if let Some(bridge) = self.state.bridge.as_mut() {
+            bridge.autoconnect.enabled = true;
+        }
+    }
+
     /// The packets captured since they were last taken.
     pub fn take_captured(&mut self) -> Vec<capture::Captured> {
         self.state.capture.take()
