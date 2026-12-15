@@ -2513,6 +2513,10 @@ impl CommandBuffer {
     /// image as it was, so a storage access follows the pass's own load
     /// without ending it.
     ///
+    /// A visibility query the ended instance counts ends with it. The resumed
+    /// instance begins another at the same offset, and a resolve sums the
+    /// queries of one offset, so the split keeps the count.
+    ///
     /// A linear attachment's storage accesses read a copy, which must follow
     /// the same instance end: filling it before the split would copy the
     /// image the blend unit's writes have not reached yet. So the split comes
@@ -2531,7 +2535,7 @@ impl CommandBuffer {
         blended: u32,
     ) -> Result<()> {
         let blended = blended & !storage;
-        let (split, barrier, query) = {
+        let (split, barrier) = {
             let render = render(&mut self.encoder)?;
             let mut split = false;
             let mut barrier = false;
@@ -2547,23 +2551,20 @@ impl CommandBuffer {
                     split = true;
                 }
             }
-            // Ending an instance ends the visibility query it counts: a
-            // pass counting one orders these accesses with a barrier alone.
-            (split, barrier, render.visibility.active.is_some())
+            (split, barrier)
         };
-        if split && !query {
+        // The instance ends whichever paths meet, a visibility query counting
+        // or not: a barrier inside the instance orders the accesses but does
+        // not store the blend unit's tile memory, so the storage access would
+        // still read the image it had before the blend draw.
+        if split {
             self.outside_pass(resolver, |recorder| {
                 recorder.push(Command::Barrier(ATTACHMENT_PATHS));
             })?;
         }
         self.place_color_copies(resolver, storage)?;
         let render = render(&mut self.encoder)?;
-        if split {
-            render.attachment_paths = [AttachmentPath::None; MAX_COLOR_ATTACHMENTS];
-            if query {
-                self.recorder.push(Command::Barrier(ATTACHMENT_PATHS));
-            }
-        } else if barrier {
+        if !split && barrier {
             self.recorder.push(Command::Barrier(ATTACHMENT_PATHS));
         }
         for (index, path) in render.attachment_paths.iter_mut().enumerate() {

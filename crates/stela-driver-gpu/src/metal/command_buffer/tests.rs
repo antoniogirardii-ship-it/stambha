@@ -1543,6 +1543,92 @@ fn visibility_results(kind: VisibilityResultType) {
 }
 
 #[test]
+fn a_storage_draw_after_a_blend_draw_splits_a_counting_pass() {
+    let color = texture(PixelFormat::Rgba8Unorm);
+    let visibility = buffer(8, 64);
+    let mut plan = pass(&color, StoreAction::Store, true);
+    // A raw texel view of the attachment, which its storage reads use.
+    plan.inputs.textures[0] = ResourceId::texture(0, 5, 1);
+    let mut resolver = MockResolver::default();
+    let mut commands = CommandBuffer::new(FEATURES);
+    commands
+        .begin_render(
+            &mut resolver,
+            plan,
+            Some((visibility, VisibilityResultType::Reset)),
+            Vec::new(),
+        )
+        .unwrap();
+    commands
+        .set_render_buffer(Stage::Vertex, Some(buffer(3, 256)), 0, 2)
+        .unwrap();
+    commands
+        .set_visibility_result_mode(VisibilityResultMode::Counting, 0)
+        .unwrap();
+    // A blended draw, then one reading the same attachment as storage.
+    commands
+        .set_render_pipeline_state(&render_state(1))
+        .unwrap();
+    commands
+        .draw_primitives(&mut resolver, PrimitiveType::Triangle, 0, 3, 1, 0)
+        .unwrap();
+    let mut storage = render_state(1);
+    storage.interfaces[1].storage_attachments = 1;
+    commands.set_render_pipeline_state(&storage).unwrap();
+    commands
+        .draw_primitives(&mut resolver, PrimitiveType::Triangle, 0, 3, 1, 0)
+        .unwrap();
+    commands.end_encoding(&mut resolver).unwrap();
+    let recording = commit(commands, &mut resolver, (Semaphore(1), 1));
+    let commands = &recording.segments[0].commands;
+
+    // The instance ends so the blend result is stored before the storage
+    // read, and resumes with another query at the same offset, which the
+    // resolve sums with the first.
+    let begins: Vec<usize> = commands
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| matches!(command, Command::BeginRendering(_)))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(begins.len(), 2, "the instance splits");
+    let first_end = commands
+        .iter()
+        .position(|command| *command == Command::EndRendering)
+        .unwrap();
+    assert!(matches!(
+        commands[..first_end].last(),
+        Some(Command::EndQuery { .. })
+    ));
+    assert!(
+        commands[first_end..begins[1]]
+            .iter()
+            .any(|command| matches!(command, Command::Barrier(barrier) if *barrier == crate::metal::command_buffer::render::ATTACHMENT_PATHS)),
+        "the stored blend result is visible before the resumed instance"
+    );
+    assert_eq!(
+        count(commands, |command| matches!(
+            command,
+            Command::BeginQuery { .. }
+        )),
+        2
+    );
+    assert_eq!(
+        count(commands, |command| matches!(
+            command,
+            Command::EndQuery { .. }
+        )),
+        2
+    );
+    let second = &commands[begins[1]..];
+    let resumed = second
+        .iter()
+        .position(|command| matches!(command, Command::BeginQuery { .. }))
+        .unwrap();
+    assert!(resumed > 0, "the resumed instance begins its own query");
+}
+
+#[test]
 fn amplified_draws_repeat_per_view() {
     let color = texture(PixelFormat::Rgba8Unorm);
     let mut resolver = MockResolver::default();
