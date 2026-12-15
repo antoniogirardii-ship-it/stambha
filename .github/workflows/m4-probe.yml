@@ -1,0 +1,20 @@
+name: m4-probe
+on:
+  push:
+    branches: [tools/m4-probe]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compila il programma di prova (Apple Silicon)
+        run: |
+          swiftc -O -target arm64-apple-macos13 prove.swift -o prove-m4
+          codesign -s - -f prove-m4
+          file prove-m4
+      - name: Prova sul runner (GPU virtuale, solo controllo)
+        run: for n in 1 2 3 4 5 6 7 8 9 10; do ./prove-m4 "$n" || true; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prove-m4
+          path: prove-m4
