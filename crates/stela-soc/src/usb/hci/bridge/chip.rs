@@ -327,6 +327,8 @@ pub struct Chip {
     /// filter accept list's size.
     pub le_buffers: [u8; 3],
     pub le_features: [u8; 8],
+    /// LE Read Supported States: a Core 4.0 controller's, every state.
+    pub le_states: u64,
     pub accept_list: u8,
     /// Whether it holds the buffers of the ACL data it takes, giving no
     /// Number Of Completed Packets.
@@ -370,6 +372,7 @@ impl Chip {
             next_handle: 0x000b,
             le_buffers: [0xfb, 0x00, 0x08],
             le_features: LE_FEATURES,
+            le_states: 0x1fff_ffff,
             accept_list: 8,
             hold_acl: false,
             random_address: None,
@@ -394,6 +397,7 @@ impl Chip {
             buffers: INTEL_BUFFERS,
             le_buffers: [0, 0, 0],
             le_features: INTEL_LE_FEATURES,
+            le_states: 0x1fff_ffff,
             accept_list: 25,
             noise: true,
             ..Self::new()
@@ -837,6 +841,7 @@ impl Chip {
             }
             0x200e => vec![self.complete(opcode, COMMAND_DISALLOWED, &[])],
             0x2003 => self.ok(opcode, &self.le_features),
+            0x201c => self.ok(opcode, &self.le_states.to_le_bytes()),
             // LE Set Scan Parameters (7.8.10): not while scanning.
             0x200b => {
                 let (interval, window) = (

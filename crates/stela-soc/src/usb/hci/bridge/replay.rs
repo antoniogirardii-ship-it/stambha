@@ -239,11 +239,11 @@ fn macoss_start_up_through_a_lent_controller_completes_as_apples_module() {
             assert_eq!(answer, &expected[0], "the module's identity");
         }
     }
-    assert_eq!((local, rig.chip.received.len()), (23, 24));
+    assert_eq!((local, rig.chip.received.len()), (22, 25));
     assert!(rig.chip.opcodes().iter().all(|&op| !policy::vendor(op)));
     assert_eq!(rig.hci.fallback(), None);
     let counters = rig.hci.bridge_counters().unwrap();
-    assert_eq!((counters.forwarded, counters.dropped), (24, 2));
+    assert_eq!((counters.forwarded, counters.dropped), (25, 2));
     assert_eq!((counters.le_scans, counters.le_scan), (1, None));
     // The capture holds both sides, and reads back as it was written.
     let captured = rig.hci.take_captured();
@@ -343,7 +343,7 @@ fn the_bridge_falls_back_at_any_start_up_step_and_the_start_up_still_completes()
             steps.push((op, nth));
         }
     }
-    assert_eq!(steps.len(), 21);
+    assert_eq!(steps.len(), 22);
     for (sent, &(op, nth)) in steps.iter().enumerate() {
         for cause in [Cause::Timeout, Cause::Refused(0x1f), Cause::HostFailed] {
             let mut chip = Chip::new();

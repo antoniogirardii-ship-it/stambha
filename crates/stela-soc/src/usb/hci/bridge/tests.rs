@@ -425,6 +425,8 @@ fn bluetoothds_start_up_through_the_bridge_answers_as_the_model_does() {
                     assert_eq!(g.returns, shown);
                 }
                 0x2003 => assert_eq!(g.returns, [1, 0, 0, 0, 0, 0, 0, 0]),
+                // The model's states and the controller's with a connection.
+                0x201c => assert_eq!(g.returns, 0x1fff_ffff_u64.to_le_bytes()),
                 // The controller's accept list size.
                 0x200f => assert_eq!(g.returns, [8]),
                 _ => assert_eq!(got, expected, "{op:#06x}"),
@@ -435,15 +437,15 @@ fn bluetoothds_start_up_through_the_bridge_answers_as_the_model_does() {
     assert_eq!(
         chip.opcodes(),
         [
-            0x0c03, 0x1002, 0x1009, 0x1003, 0x2003, 0x0c01, 0x2001, 0x0c56, 0x0c6d, 0x2002, 0x200f,
-            0x1005, 0x0c5b, 0x0c24, 0x0c23, 0x0c13, 0x0c14, 0x0c18, 0x0c1a, 0x0c45, 0x0c52, 0x200b,
-            0x200c, 0x200c,
+            0x0c03, 0x1002, 0x1009, 0x1003, 0x2003, 0x0c01, 0x2001, 0x0c56, 0x0c6d, 0x2002, 0x201c,
+            0x200f, 0x1005, 0x0c5b, 0x0c24, 0x0c23, 0x0c13, 0x0c14, 0x0c18, 0x0c1a, 0x0c45, 0x0c52,
+            0x200b, 0x200c, 0x200c,
         ]
     );
     // The main core's parameters, passive, 300 ms every 30 ms; started with
     // the duplicate filter, then stopped.
     assert_eq!(
-        chip.received[21..],
+        chip.received[22..],
         [
             packet(0x200b, &[0, 0xe0, 0x01, 0x30, 0x00, 0, 0]),
             packet(0x200c, &[1, 1]),
@@ -457,7 +459,7 @@ fn bluetoothds_start_up_through_the_bridge_answers_as_the_model_does() {
     assert_eq!(verbose[0], 73);
     let product = returns(&exchange(&mut bridge, &mut chip, &packet(0xfc5a, &[])));
     assert_eq!(product, [0xac, 0x05, 0x8f, 0x82]);
-    assert_eq!(chip.opcodes().len(), 24);
+    assert_eq!(chip.opcodes().len(), 25);
 }
 
 /// The capabilities the guest reads are the model's, less what the
@@ -522,6 +524,14 @@ fn the_merge_keeps_the_modules_capabilities_less_what_the_controller_lacks() {
     // LE features: LE encryption alone, whatever else the controller has.
     let le = returns(&exchange(&mut bridge, &mut chip, &packet(0x2003, &[])));
     assert_eq!(le, [1, 0, 0, 0, 0, 0, 0, 0]);
+    // LE states: the model's, and the controller's with a connection or
+    // initiating beside scanning or advertising, which bluetoothd needs to
+    // connect while it scans; none the controller lacks.
+    let states = returns(&exchange(&mut bridge, &mut chip, &packet(0x201c, &[])));
+    assert_eq!(u64::from_le_bytes(states.try_into().unwrap()), 0x1fff_ffff);
+    chip.le_states = 0x3f_ffff;
+    let states = returns(&exchange(&mut bridge, &mut chip, &packet(0x201c, &[])));
+    assert_eq!(u64::from_le_bytes(states.try_into().unwrap()), 0x3f_ffff);
     // A controller without a lent command, or encryption, shows neither.
     let mut bare = Chip::new();
     bare.commands[1] &= !(1 << 7);
