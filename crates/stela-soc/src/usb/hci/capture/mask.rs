@@ -175,6 +175,12 @@ impl Mask<'_> {
             // alone.
             0x2008 | 0x2009 => self.show(3..4),
             opcode if PLAIN_COMMANDS.contains(&opcode) => self.rest(3),
+            // Apple's vendor commands the shadow model answers Unknown:
+            // their first byte, the sub-command, alone. The 0.6.6 test of
+            // 2026-12-15 sent 0xfce9 with 1, 5 and 14 bytes around the MX
+            // Master's pairing; which function each is shows, not what it
+            // carries (an address, perhaps).
+            0xfce9 | 0xfce2 | 0xfd47 => self.show(3..4),
             _ => {}
         }
     }
