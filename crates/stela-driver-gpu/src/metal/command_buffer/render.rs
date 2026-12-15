@@ -359,9 +359,11 @@ enum AttachmentPath {
 }
 
 /// Orders the blend unit's and the load and store operations' accesses of
-/// attachments against fragment functions' storage accesses of them, each
-/// pixel's after its earlier ones.
-const ATTACHMENT_PATHS: Barrier = Barrier {
+/// attachments against fragment functions' storage accesses of them. No
+/// by-region flag: a storage access is not a framebuffer-space stage, so
+/// [`Command::RegionBarrier`] would not order it, and a memory barrier is
+/// valid inside the pass instance this layer records.
+pub(crate) const ATTACHMENT_PATHS: Barrier = Barrier {
     src_stages: PipelineStages::FRAGMENT_SHADER.union(PipelineStages::COLOR_ATTACHMENT_OUTPUT),
     src_access: Access::SHADER_WRITE.union(Access::COLOR_ATTACHMENT_WRITE),
     dst_stages: PipelineStages::FRAGMENT_SHADER.union(PipelineStages::COLOR_ATTACHMENT_OUTPUT),

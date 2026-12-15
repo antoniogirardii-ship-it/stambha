@@ -3556,20 +3556,34 @@ fn storage_accesses_of_an_attachment_follow_each_other() {
     }
     commands.end_encoding(&mut device.resolver()).unwrap();
     let serial = device.commit(commands).unwrap();
-    let order: String = device.backend().submissions.last().unwrap()[0]
-        .commands
-        .iter()
-        .filter_map(|command| match command {
-            Command::BeginRendering(_) => Some('b'),
-            Command::EndRendering => Some('e'),
-            Command::Barrier(_) | Command::RegionBarrier(_) => Some('r'),
-            _ => None,
-        })
-        .collect();
+    let commands = &device.backend().submissions.last().unwrap()[0].commands;
+    let mut order = String::new();
+    let mut barriers = Vec::new();
+    for command in commands {
+        match command {
+            Command::BeginRendering(_) => order.push('b'),
+            Command::EndRendering => order.push('e'),
+            Command::Barrier(barrier) => {
+                order.push('r');
+                barriers.push(*barrier);
+            }
+            // A by-region barrier orders framebuffer-space stages only, so
+            // it cannot stand where a storage access must follow another.
+            Command::RegionBarrier(_) => order.push('R'),
+            _ => {}
+        }
+    }
     complete(&mut device, serial);
     // The encoder's first access opens the pass, one barrier follows the
     // first draw into the second, and the pass's own precedes its stores.
     assert_eq!(order, "rbrre");
+    // The barrier between the draws and the pass's own order the storage
+    // paths with the scopes the contract in `render.rs` names.
+    assert_eq!(barriers.len(), 3);
+    assert_eq!(
+        &barriers[1..],
+        [crate::metal::command_buffer::render::ATTACHMENT_PATHS; 2]
+    );
 }
 
 /// Core Animation's compositor passes on macOS 27: a stored color target
