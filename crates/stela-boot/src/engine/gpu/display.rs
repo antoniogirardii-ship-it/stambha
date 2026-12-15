@@ -133,9 +133,9 @@ impl Scanout for KmsScanout {
     }
 
     fn ready_for_cpu(&mut self) -> bool {
-        self.display.as_mut().is_none_or(|(name, display)| {
-            self.composition.ready_for_cpu(name, display, self.tsc_hz)
-        })
+        self.display
+            .as_mut()
+            .is_none_or(|(name, display)| self.composition.ready_for_cpu(name, display))
     }
 
     fn present(&mut self, rows: &[u8]) -> Result<()> {
@@ -151,6 +151,9 @@ impl Scanout for KmsScanout {
             self.look();
             return Ok(());
         };
+        // The CPU writes the hidden buffer: the pending frame is replaced
+        // and this presentation queues the flip.
+        self.composition.replaced_by_cpu(self.tsc_hz);
         console::release();
         let presented = display.present(rows);
         self.blank &= presented.is_err();
@@ -174,6 +177,9 @@ impl Scanout for KmsScanout {
             self.look();
             return Ok(true);
         };
+        // Rows are about to be written into the hidden buffer over the
+        // pending frame, whose flip this presentation queues.
+        self.composition.replaced_by_cpu(self.tsc_hz);
         let prepared = display.prepare_rows(damage, fill)?;
         console::release();
         let presented = prepared.present();

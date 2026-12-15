@@ -3113,7 +3113,7 @@ fn a_display_taken_after_the_frame_on_screen_shows_it_without_a_new_swap() {
     state.borrow_mut().0 = true;
     assert!(methods.refresh_deadline().is_some());
     assert!(methods.frame_ready(period + 1));
-    methods.present(period + 1, fill).unwrap();
+    assert!(methods.present(period + 1, fill).unwrap());
     assert_eq!(state.borrow().1, [32, 32]);
     assert_eq!(methods.completed.len(), completed);
     assert!(!methods.frame_ready(period + 2));
@@ -3137,7 +3137,7 @@ fn a_frame_on_screen_that_cannot_be_read_again_waits_for_the_next_swap() {
     // The surface is gone: the present is not an error, is said once, and
     // is not tried again while the display waits.
     state.borrow_mut().0 = true;
-    methods.present(period + 1, |_, _| false).unwrap();
+    assert!(!methods.present(period + 1, |_, _| false).unwrap());
     assert_eq!(state.borrow().1, [32]);
     assert!(!methods.frame_ready(period + 2));
     assert!(

@@ -1572,7 +1572,9 @@ impl Methods {
             &mut self.frame,
         );
         if batch.count == 0 && batch.ahead == 0 && !batch.cursor {
-            return self.repainted(presented).map(|()| true);
+            let shown = presented.is_ok();
+            self.repainted(presented)?;
+            return Ok(shown);
         }
         presented?;
         // Both the surface DMA and host sink can refuse. The submitted swaps

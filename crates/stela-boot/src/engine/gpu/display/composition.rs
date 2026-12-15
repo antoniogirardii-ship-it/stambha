@@ -186,21 +186,24 @@ impl Composition {
         }
     }
 
-    /// Lets the CPU replace the pending frame once the GPU is done with it.
-    pub(super) fn ready_for_cpu(
-        &mut self,
-        name: &str,
-        display: &mut Display<Node>,
-        tsc_hz: u64,
-    ) -> bool {
+    /// Whether the CPU may write the pending frame's buffer: the GPU is
+    /// done with it, or none waits. The frame stays pending until the CPU
+    /// writes over it ([`Self::replaced_by_cpu`]), so a presentation that
+    /// writes no rows still flips it later.
+    pub(super) fn ready_for_cpu(&mut self, name: &str, display: &mut Display<Node>) -> bool {
         if self.composed(name, display) == Some(false) {
             self.stats.cpu_deferred = self.stats.cpu_deferred.saturating_add(1);
             return false;
         }
+        true
+    }
+
+    /// The CPU begins writing the hidden buffer, replacing the pending
+    /// frame: the CPU's own presentation queues its flip.
+    pub(super) fn replaced_by_cpu(&mut self, tsc_hz: u64) {
         if let Some((_, committed)) = self.pending.take() {
             self.note(committed, tsc_hz, true);
         }
-        true
     }
 
     pub(super) fn take_stats(&mut self) -> GpuStats {
