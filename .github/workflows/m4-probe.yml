@@ -4,7 +4,13 @@ on:
     branches: [tools/m4-probe]
 jobs:
   build:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Due Mac diversi: vince il primo libero. Su Intel si compila
+        # comunque per Apple Silicon (arm64).
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Compila il programma di prova (Apple Silicon)
@@ -12,9 +18,10 @@ jobs:
           swiftc -O -target arm64-apple-macos13 prove.swift -o prove-m4
           codesign -s - -f prove-m4
           file prove-m4
-      - name: Prova sul runner (GPU virtuale, solo controllo)
+      - name: Prova sul runner (solo controllo, solo su Apple Silicon)
+        if: runner.arch == 'ARM64'
         run: for n in 1 2 3 4 5 6 7 8 9 10; do ./prove-m4 "$n" || true; done
       - uses: actions/upload-artifact@v4
         with:
-          name: prove-m4
+          name: prove-m4-${{ matrix.os }}
           path: prove-m4
