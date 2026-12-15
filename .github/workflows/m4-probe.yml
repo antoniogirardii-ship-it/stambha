@@ -11,17 +11,21 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - name: Controlla gli shader Metal (compilati sul Mac a runtime)
+        run: |
+          awk '/^let src = """/{f=1;next} /^"""/{f=0} f' prove2.swift > shaders.metal
+          xcrun -sdk macosx metal -c shaders.metal -o /tmp/shaders.air
       - name: Compila il programma di prova (Apple Silicon)
         run: |
-          swiftc -O -target arm64-apple-macos13 prove.swift -o prove-m4
-          codesign -s - -f prove-m4
-          file prove-m4
+          swiftc -O -target arm64-apple-macos13 prove2.swift -o prove2-m4
+          codesign -s - -f prove2-m4
+          file prove2-m4
       - name: Salva il programma nel ramo, in base64
         run: |
-          base64 -i prove-m4 -o prove-m4.b64
-          shasum -a 256 prove-m4 > prove-m4.sha256
+          base64 -i prove2-m4 -o prove2-m4.b64
+          shasum -a 256 prove2-m4 > prove2-m4.sha256
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add prove-m4.b64 prove-m4.sha256
-          git commit -m "build: prove-m4 [skip ci]"
+          git add prove2-m4.b64 prove2-m4.sha256
+          git commit -m "build: prove2-m4 [skip ci]"
           git push
