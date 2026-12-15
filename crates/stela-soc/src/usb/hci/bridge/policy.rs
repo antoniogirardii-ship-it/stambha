@@ -106,7 +106,22 @@ pub enum Merge {
     /// the guest's LE data to them (`super::acl`), so bluetoothd's own flow
     /// control stays the one it was traced with.
     LeBuffers,
+    /// LE Read Supported States: the model's, scanning and advertising
+    /// alone and together, and the controller's [`LE_CONNECTION_STATES`]:
+    /// bluetoothd scans all the time, and a controller that cannot hold a
+    /// connection while it scans gets none from it.
+    LeStates,
 }
+
+/// The LE states (Vol 4 Part E 7.8.27) the controller's answer adds to the
+/// model's: those with initiating or a connection beside scanning or
+/// advertising (bits 18-28). The model's own (0x3_ffff) has none, as it
+/// makes no connection; the bridge carries the controller's. Shown only
+/// the model's, bluetoothd 26B123 never sent LE Create Connection: it
+/// added an MX Master to its accept list and cleared it 40 ms later, and
+/// a connection the bridge made it closed 22 ms after (reason 0x13), as
+/// one its scanning could not hold (2026-12-15).
+pub const LE_CONNECTION_STATES: u64 = 0x1ffc_0000;
 
 /// The LE features the guest is shown, those the controller has: LE
 /// Encryption (bit 0), which pairing a mouse or keyboard needs. Any feature
@@ -159,6 +174,16 @@ impl Merge {
             }
             Self::LeFeatures => chip.iter().zip(LE_FEATURES).map(|(c, a)| c & a).collect(),
             Self::LeBuffers => shadow.to_vec(),
+            Self::LeStates => {
+                let state = |bytes: &[u8]| {
+                    let mut word = [0u8; 8];
+                    word.copy_from_slice(&bytes[..8]);
+                    u64::from_le_bytes(word)
+                };
+                (state(shadow) | (state(chip) & LE_CONNECTION_STATES))
+                    .to_le_bytes()
+                    .to_vec()
+            }
         }
     }
 }
@@ -229,6 +254,7 @@ pub const FORWARDED: &[(u16, u8, u8, u8, Forward)] = &[
     (0x2001, 25, 0, 8, Forward::Strict), // LE Set Event Mask
     (0x2002, 25, 1, 0, Forward::Merge(Merge::LeBuffers)), // LE Read Buffer Size
     (0x2003, 25, 2, 0, Forward::Merge(Merge::LeFeatures)), // LE Read Local Supported Features
+    (0x201c, 28, 3, 0, Forward::Merge(Merge::LeStates)), // LE Read Supported States
     // LE connections (milestone 3): the central's side, and the filter
     // accept list it may connect from.
     (0x200d, 26, 4, 25, Forward::Procedure), // LE Create Connection
