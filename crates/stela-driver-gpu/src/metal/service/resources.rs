@@ -742,7 +742,7 @@ impl<B: Backend, C: Compiler> Service<B, C> {
         self.note_kind(kind);
     }
 
-    fn note_kind(&mut self, kind: String) {
+    pub(in crate::metal::service) fn note_kind(&mut self, kind: String) {
         if self.texture_kinds_noted.len() >= TEXTURE_KINDS
             || !self.texture_kinds_noted.insert(kind.clone())
         {

@@ -56,6 +56,7 @@ impl<B: Backend, C: Compiler> Service<B, C> {
             RenderCode::Begin => {
                 let (record, data) = payload.split::<BeginRender>()?;
                 let request = self.render_pass(connection, &record, data.bytes())?;
+                self.note_pass_kind(&request);
                 if let Err(error) = self.device.begin_render(commands, &request) {
                     // A deferral is no refusal: the call is answered
                     // `Pending` and the pass begins when it runs again.
@@ -566,6 +567,54 @@ impl<B: Backend, C: Compiler> Service<B, C> {
             );
         }
         text
+    }
+
+    /// Names each kind of pass once a boot (with the texture kinds, at
+    /// most [`super::super::resources`]' bound): for each color attachment
+    /// its format, how Stambha holds it, its load and store actions, its
+    /// storage and usage, and whether an IOSurface backs it. A pass that
+    /// loads (or does not care about) what an attachment held keeps, where
+    /// it draws nothing, what was there: a rounded shape's corners show it.
+    fn note_pass_kind(&mut self, request: &RenderPassRequest) {
+        use core::fmt::Write;
+        let mut kind = String::from("PASS KIND");
+        for (index, attachment) in request.color_attachments.iter().enumerate() {
+            let Some(attachment) = attachment else {
+                continue;
+            };
+            let Ok(d) = self.device.texture_descriptor(attachment.texture) else {
+                continue;
+            };
+            let held = d.pixel_format.describe().realization.map(|r| r.encoding);
+            let _ = write!(
+                kind,
+                " color{index}=[{:?} held={:?} load={:?} store={:?} storage={:?} usage={:?}{}{}]",
+                d.pixel_format,
+                held.ok(),
+                attachment.load_action,
+                attachment.store_action,
+                d.options.storage_mode,
+                d.usage,
+                if attachment.surface.is_some() {
+                    " surface"
+                } else {
+                    ""
+                },
+                if attachment.resolve.is_some() {
+                    " resolve"
+                } else {
+                    ""
+                },
+            );
+        }
+        if let Some(depth) = &request.depth_attachment {
+            let _ = write!(
+                kind,
+                " depth=[load={:?} store={:?}]",
+                depth.load_action, depth.store_action
+            );
+        }
+        self.note_kind(kind);
     }
 
     /// An attachment of a pass, or none without a texture.
