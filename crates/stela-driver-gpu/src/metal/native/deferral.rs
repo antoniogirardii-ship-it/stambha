@@ -168,6 +168,8 @@ const KEPT: usize = 32;
 /// Jobs one call leaves at most, well under [`KEPT`]: a commit that misses
 /// more pipelines runs again for the rest.
 const LEFT_PER_CALL: usize = 8;
+/// Labels kept for jobs not yet adopted; past it the oldest goes.
+const LABELS: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Deferral {
@@ -193,6 +195,9 @@ pub(super) struct Deferral {
     /// ([`crate::metal::deferred::COMPILING`]): a key whose job failed then
     /// fails rather than create in the call.
     background: bool,
+    /// The labels of the pipelines jobs left compile
+    /// ([`super::slow::Slow`]), until their jobs are adopted.
+    labels: Vec<([u8; 32], alloc::string::String)>,
 }
 
 impl Default for Kept<MadePipeline> {
@@ -239,6 +244,9 @@ struct Ran {
     /// A lookup that failed on a miss: the archive lacks the pipeline.
     not_archived: bool,
     compiled: Option<Compiled>,
+    /// How long the driver took to make the pipeline, when it compiled it
+    /// rather than found it in a cache.
+    compile_ns: u64,
     pins: Vec<PinnedNir>,
     /// The archive's cache it created through, kept until it is adopted.
     _cache: Option<Arc<SharedCache>>,
@@ -532,7 +540,16 @@ impl NativeBackend {
         let started = (self.ticks)();
         let job = self.pipeline_job(wanted, key, looked);
         LEFT.note((self.ticks)().wrapping_sub(started));
-        self.deferral.left.push(job?);
+        let job = job?;
+        if let Some(label) = self.slow.label() {
+            let labels = &mut self.deferral.labels;
+            labels.retain(|(kept, _)| *kept != key);
+            if labels.len() >= LABELS {
+                labels.remove(0);
+            }
+            labels.push((key, label));
+        }
+        self.deferral.left.push(job);
         lock.lock.set_deferred(true);
         Some(Err(DEFERRED))
     }
@@ -545,6 +562,15 @@ impl NativeBackend {
         // A job of a device this backend replaced.
         if !Arc::ptr_eq(&ran.gone, &self.deferral.gone) {
             return;
+        }
+        let labels = &mut self.deferral.labels;
+        let label = labels
+            .iter()
+            .position(|(key, _)| *key == done.key)
+            .map(|at| labels.remove(at).1);
+        if ran.pipeline.is_some() {
+            self.slow
+                .note(ran.compile_ns, Some(label.as_deref().unwrap_or("?")));
         }
         let made = match ran.pipeline.take() {
             Some(pipeline) => Answer::Pipeline(pipeline),
@@ -667,6 +693,7 @@ impl NativeBackend {
             let mut feedback = vk::PipelineCreationFeedback::default();
             let mut not_archived = false;
             let mut compiled = None;
+            let mut compile_ns = 0;
             let pipeline = (!gone.load(Ordering::Acquire))
                 .then(|| {
                     let created = if looked && into_store {
@@ -720,6 +747,9 @@ impl NativeBackend {
                     if !from_archive {
                         super::pipeline_store::note_lookup(hit, feedback.duration);
                     }
+                    if !hit && created.is_ok() {
+                        compile_ns = feedback.duration;
+                    }
                     not_archived = from_archive && matches!(created, Err(Error::NotArchived));
                     created.ok()
                 })
@@ -729,6 +759,7 @@ impl NativeBackend {
                 pipeline,
                 not_archived,
                 compiled,
+                compile_ns,
                 pins,
                 _cache: archive,
                 gone,

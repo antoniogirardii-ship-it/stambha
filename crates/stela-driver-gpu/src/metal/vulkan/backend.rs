@@ -326,6 +326,15 @@ pub trait Backend {
     /// the call: the call goes on without it, and no compile of seconds
     /// runs in its turn ([`crate::metal::deferred::COMPILING`]).
     fn set_background(&mut self, _background: bool) {}
+    /// What the pipelines created until the next call are made of (their
+    /// functions' names), for the log's ranking of slow compiles; `None`
+    /// once they are created.
+    fn set_pipeline_label(&mut self, _label: Option<alloc::string::String>) {}
+    /// The log's lines on slow pipeline compiles since the last call
+    /// (`GPU SLOW PIPELINE`, `GPU SLOW TOP`), if any.
+    fn slow_pipelines(&mut self) -> Option<alloc::string::String> {
+        None
+    }
     /// The call's jobs were taken to run in the background: a deferral no
     /// longer drops what the call writes, as it goes on.
     fn clear_deferred(&mut self) {}

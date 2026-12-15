@@ -1949,9 +1949,15 @@ impl<B: Backend, C: Compiler + 'static> SharedService<B, C> {
     }
 
     /// The compiler's counts, unless a call holds the service now.
+    /// With them, on lines of their own, the slow pipeline compiles since
+    /// the last report and their ranking (`GPU SLOW …`).
     pub fn compiler_report(&self) -> Option<alloc::string::String> {
         let mut turn = self.try_turn()?;
-        air(turn.device().compiler_mut()).map(|compiler| compiler.report())
+        let report = air(turn.device().compiler_mut()).map(|compiler| compiler.report());
+        match (report, turn.device().slow_pipelines()) {
+            (Some(report), Some(slow)) => Some(alloc::format!("{report}\n{slow}")),
+            (report, slow) => report.or(slow),
+        }
     }
 
     /// A descriptor of the device's completion timeline, once per device,

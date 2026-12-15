@@ -25,6 +25,7 @@ mod physical;
 pub mod pipeline_store;
 mod premade;
 mod record;
+mod slow;
 mod sparse;
 #[cfg(test)]
 mod tests;
@@ -823,6 +824,8 @@ pub struct NativeBackend {
     store: pipeline_store::Persisted,
     /// Pipeline creations deferred outside the service's turn.
     deferral: deferral::Deferral,
+    /// The slowest pipeline compiles of this boot, for the log.
+    slow: slow::Slow,
     /// What jobs allocated outside the turn for new images.
     premade: premade::Premade,
     /// The platform's tick counter, and the phases of `create_image` and
@@ -1054,6 +1057,7 @@ impl NativeBackend {
             compose: vk::Pipeline::null(),
             store: pipeline_store::Persisted::none(loader.log),
             deferral: deferral::Deferral::default(),
+            slow: slow::Slow::default(),
             premade: premade::Premade::default(),
             ticks: super::timing::no_clock,
             split: [0; 3],
@@ -2053,7 +2057,11 @@ impl NativeBackend {
     ) -> Result<T> {
         let mut feedback = vk::PipelineCreationFeedback::default();
         let (PipelineSource::Compiled, Some(cache)) = (source, self.store.cache()) else {
-            return create(self, source, &mut feedback);
+            let created = create(self, source, &mut feedback);
+            if matches!(source, PipelineSource::Compiled) {
+                self.slow.note(feedback.duration, None);
+            }
+            return created;
         };
         match create(
             self,
@@ -2070,6 +2078,7 @@ impl NativeBackend {
         let Some(scratch) = self.store.scratch(&self.device) else {
             let created = create(self, PipelineSource::Compiled, &mut feedback)?;
             pipeline_store::note_lookup(false, feedback.duration);
+            self.slow.note(feedback.duration, None);
             return Ok(created);
         };
         let created = create(
@@ -2078,6 +2087,7 @@ impl NativeBackend {
             &mut feedback,
         );
         pipeline_store::note_lookup(false, feedback.duration);
+        self.slow.note(feedback.duration, None);
         let cost = pipeline_store::Cost {
             ns: feedback.duration,
             heap: 0,
@@ -3272,6 +3282,14 @@ impl Backend for NativeBackend {
 
     fn set_background(&mut self, background: bool) {
         self.deferral.set_background(background);
+    }
+
+    fn set_pipeline_label(&mut self, label: Option<alloc::string::String>) {
+        self.slow.set_label(label);
+    }
+
+    fn slow_pipelines(&mut self) -> Option<alloc::string::String> {
+        self.slow.report()
     }
 
     fn clear_deferred(&mut self) {
