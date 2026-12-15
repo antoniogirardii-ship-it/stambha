@@ -1369,6 +1369,26 @@ impl<B: Backend, C: Compiler> Device<B, C> {
         &mut self.compiler
     }
 
+    /// The log's lines on slow pipeline compiles since the last call, if
+    /// any ([`Backend::slow_pipelines`]).
+    pub fn slow_pipelines(&mut self) -> Option<String> {
+        self.backend.slow_pipelines()
+    }
+
+    /// `kind stage=entry …` for the ranking of slow compiles: what a
+    /// pipeline is made of, by its functions' names.
+    fn pipeline_label(&self, kind: &str, functions: &[(&str, Option<FunctionId>)]) -> String {
+        let mut label = String::from(kind);
+        for (stage, function) in functions {
+            let entry = function.map_or("-", |id| self.function_entry(id).unwrap_or("?"));
+            label.push(' ');
+            label.push_str(stage);
+            label.push('=');
+            label.push_str(entry);
+        }
+        label
+    }
+
     /// Whether the call deferred a compilation or a pipeline creation, so
     /// that it fails now and runs again once that is done.
     pub fn deferred(&self) -> bool {
@@ -1708,6 +1728,14 @@ impl<B: Backend, C: Compiler> Device<B, C> {
         // A job that failed fails in the background, rather than compile
         // in the call.
         self.backend.set_background(background);
+        let label = self.pipeline_label(
+            "render",
+            &[
+                ("vertex", Some(request.vertex_function)),
+                ("fragment", request.fragment_function),
+            ],
+        );
+        self.backend.set_pipeline_label(Some(label));
         let created = pipeline::render_pipeline(&self.capabilities, &descriptor).map(|mut plan| {
             let start = self.timing.since(Phase::PipelinePlan, start);
             plan.info.indirect_bindable = indirect_bindable;
@@ -1722,6 +1750,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             (pipeline, plan)
         });
         self.backend.set_background(false);
+        self.backend.set_pipeline_label(None);
         codes.iter().for_each(|code| self.compiler.release(*code));
         let (vulkan, plan) = created?;
         let vulkan = match vulkan {
@@ -2146,10 +2175,13 @@ impl<B: Backend, C: Compiler> Device<B, C> {
         }
         stages.extend(info.stages);
         info.stages = stages;
+        let label = self.pipeline_label("mesh", &[("object", object), ("mesh", Some(mesh))]);
+        self.backend.set_pipeline_label(Some(label));
         let pipeline = self.create_from(&sources, |backend, source| {
             info.source = source;
             backend.create_graphics_pipeline(&info)
         });
+        self.backend.set_pipeline_label(None);
         codes
             .into_iter()
             .for_each(|code| self.compiler.release(code));
@@ -2378,10 +2410,13 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             indirect_bindable,
             source: PipelineSource::Compiled,
         };
+        let label = self.pipeline_label("compute", &[("kernel", Some(function))]);
+        self.backend.set_pipeline_label(Some(label));
         let pipeline = self.create_from(sources, |backend, source| {
             info.source = source;
             backend.create_compute_pipeline(&info)
         });
+        self.backend.set_pipeline_label(None);
         self.compiler.release(compiled.code);
         pipeline
     }
