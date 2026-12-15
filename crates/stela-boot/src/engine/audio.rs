@@ -5,9 +5,10 @@
 //! once where the sound goes, names each start and stop of the guest's
 //! stream, and gives the counters every report while they move.
 //!
-//! The host output is a USB audio interface the probe bound, when one
-//! starts a stream ([`start_usb_output`], `stela_boot_core::usb_audio_output`),
-//! or else an HD Audio analog stream: with `--audio` the probe
+//! The host output is an HD Audio analog stream, or, with `--usb-audio`,
+//! a USB audio interface the probe bound when one starts a stream before
+//! them ([`start_usb_output`], `stela_boot_core::usb_audio_output`): with
+//! `--audio` the probe
 //! binds each HD Audio controller (the mount's cold grant retires its
 //! original users, `stela_drivers::probe::native::hda`), and the device
 //! start opens a live playback stream on the first that has a speaker,
