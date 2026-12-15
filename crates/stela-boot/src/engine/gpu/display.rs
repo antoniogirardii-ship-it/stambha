@@ -151,11 +151,15 @@ impl Scanout for KmsScanout {
             self.look();
             return Ok(());
         };
-        // The CPU writes the hidden buffer: the pending frame is replaced
-        // and this presentation queues the flip.
-        self.composition.replaced_by_cpu(self.tsc_hz);
+        // The CPU writes the hidden buffer, replacing the pending frame, and
+        // this presentation queues the flip. A frame refused for its size
+        // writes nothing, so the pending frame stays whole and flips at the
+        // next flush.
         console::release();
         let presented = display.present(rows);
+        if !matches!(presented, Err(DisplayError::FrameSize { .. })) {
+            self.composition.replaced_by_cpu(self.tsc_hz);
+        }
         self.blank &= presented.is_err();
         finish_present(display, presented)
     }
@@ -178,9 +182,27 @@ impl Scanout for KmsScanout {
             return Ok(true);
         };
         // Rows are about to be written into the hidden buffer over the
-        // pending frame, whose flip this presentation queues.
+        // pending frame, whose flip this presentation queues. A fill that
+        // fails before changing any row leaves the pending frame whole, so it
+        // still flips at the next flush; one that fails after changing rows
+        // leaves a partial replacement that cannot flip, and the next
+        // presentation redraws every row it touched.
+        let mut changed = false;
+        let prepared = display.prepare_rows(damage, &mut |y: usize, row: &mut [u8]| {
+            let filled = fill(y, row);
+            changed |= filled.is_ok();
+            filled
+        });
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if changed {
+                    self.composition.replaced_by_cpu(self.tsc_hz);
+                }
+                return Err(error);
+            }
+        };
         self.composition.replaced_by_cpu(self.tsc_hz);
-        let prepared = display.prepare_rows(damage, fill)?;
         console::release();
         let presented = prepared.present();
         self.blank &= presented.is_err();
