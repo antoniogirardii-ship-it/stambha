@@ -4,6 +4,7 @@ use super::{Memory, MockBackend, MockCompiler, Stream, commit, connect, service}
 use crate::metal::service::shared::{LIBRARY_PIECE_BYTES, UPKEEP_PIECES};
 use crate::metal::{
     capabilities::block::Block,
+    error::Error,
     service::{
         GuestMemory, Served, ServiceHost, SharedService,
         wire::{self, GateCall, NegotiateRequest, NegotiateResponse, Operation, Span, Status},
@@ -603,6 +604,68 @@ fn a_poll_on_a_free_service_answers_what_was_published_without_asking_the_device
     let woken = gate_call(&mut memory, Operation::Poll, &[], 16);
     GateService::serve(&shared, connection, woken, &mut memory).unwrap();
     assert_eq!(polled(&mut memory, woken), 1);
+}
+
+#[test]
+fn a_poll_reports_a_held_commands_refusal_after_the_queue_moves_on() {
+    let shared = SharedService::new(service(), HOST);
+    let connection = connect(&mut shared.try_turn().unwrap());
+    let mut memory = Memory::default();
+    let poll = gate_call(
+        &mut memory,
+        Operation::Poll,
+        &[],
+        size_of::<wire::PollResponse>(),
+    );
+    GateService::serve(&shared, connection, poll, &mut memory).unwrap();
+    assert_eq!(polled(&mut memory, poll), 0);
+    let refused = {
+        let mut turn = shared.try_turn().unwrap();
+        let device = turn.device();
+        let event = device.new_event().unwrap();
+        let semaphore = device.event_semaphore(event).unwrap();
+        let mut commands = device.new_command_buffer();
+        commands
+            .encode_wait_for_event(&mut device.resolver(), semaphore, 1)
+            .unwrap();
+        let serial = device.commit_for(connection.get(), commands).unwrap();
+        device.backend().submit_error = Some(Error::OutOfMemory);
+        assert_eq!(device.set_signaled_value(event, 1), Err(Error::OutOfMemory));
+        serial
+    };
+    commit_shared(&shared, connection);
+    shared.try_turn().unwrap().device().backend().finish();
+    shared.interrupted();
+    // Even with no held work and a newer completed serial, the published
+    // poll cannot answer this connection until it learns of the refusal.
+    GateService::serve(&shared, connection, poll, &mut memory).unwrap();
+    let call = completed(&mut memory, poll);
+    assert_eq!(call.status, Status::Ok.raw());
+    let reached: wire::PollResponse =
+        wire::read(&GuestMemory::read(&mut memory, call.response).unwrap()).unwrap();
+    assert!(reached.value > refused);
+    assert_eq!(reached.refused, refused);
+}
+
+#[test]
+fn a_failed_completion_query_asks_the_guest_to_retry_without_losing_the_device() {
+    let mut service = service();
+    let connection = connect(&mut service);
+    commit(&mut service, connection, &Stream::default()).unwrap();
+    let mut memory = Memory::default();
+    let poll = gate_call(
+        &mut memory,
+        Operation::Poll,
+        &[],
+        size_of::<wire::PollResponse>(),
+    );
+    service.device().backend().semaphore_error = Some(Error::OutOfMemory);
+    service.serve(connection, poll, &mut memory).unwrap();
+    assert_eq!(completed(&mut memory, poll).status, Status::Pending.raw());
+    assert!(!service.device().is_lost());
+    service.device().backend().finish();
+    service.serve(connection, poll, &mut memory).unwrap();
+    assert_eq!(polled(&mut memory, poll), 1);
 }
 
 #[test]

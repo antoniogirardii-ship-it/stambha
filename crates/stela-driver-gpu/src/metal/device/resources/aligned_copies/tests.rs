@@ -126,6 +126,135 @@ fn buffer(device: &mut TestDevice, length: u64) -> BufferId {
     device.new_buffer(length, shared()).unwrap()
 }
 
+fn video_frame(device: &mut TestDevice) -> TextureId {
+    let buffer = buffer(device, 4 << 20);
+    let surface = descriptor(
+        PixelFormat::Ycbcr8_420_2p,
+        1920,
+        1080,
+        TextureUsage::SHADER_READ,
+    );
+    let planes = [
+        PlaneLayout {
+            offset: 0,
+            bytes_per_row: 1920,
+        },
+        PlaneLayout {
+            offset: 2 << 20,
+            bytes_per_row: 1920,
+        },
+    ];
+    device
+        .new_two_plane_texture(buffer, &surface, planes, u32::from_be_bytes(*b"420v"))
+        .unwrap()
+}
+
+#[test]
+fn a_held_seed_report_does_not_make_a_video_frame_current() {
+    let mut device = device();
+    let frame = video_frame(&mut device);
+    let note = SurfaceNote {
+        texture: Some(frame),
+        surface: 42,
+        seed: 1,
+    };
+    let event = device.new_event().unwrap();
+    let semaphore = device.event_semaphore(event).unwrap();
+    let mut waiting = device.new_command_buffer();
+    waiting
+        .encode_wait_for_event(&mut device.resolver(), semaphore, 1)
+        .unwrap();
+    waiting.seeds.push(note);
+    device.commit_on(1, 1, waiting).unwrap();
+    assert!(device.backend().submissions.is_empty());
+
+    // A different Metal queue can sample it indirectly before the first runs.
+    let mut reading = device.new_command_buffer();
+    reading.seeds.push(note);
+    device.commit_on(1, 2, reading).unwrap();
+    assert_eq!(row_copies(&mut device).len(), 2);
+
+    device.set_signaled_value(event, 1).unwrap();
+    assert_eq!(device.backend().submissions.len(), 2);
+    assert!(row_copies(&mut device).is_empty(), "already uploaded");
+
+    // A new seed on the waiting queue uploads after its wait, when no other
+    // queue has copied it first.
+    let mut waiting = device.new_command_buffer();
+    waiting
+        .encode_wait_for_event(&mut device.resolver(), semaphore, 2)
+        .unwrap();
+    waiting.seeds.push(SurfaceNote { seed: 2, ..note });
+    device.commit_on(1, 1, waiting).unwrap();
+    assert_eq!(device.backend().submissions.len(), 2);
+    device.set_signaled_value(event, 2).unwrap();
+    assert_eq!(
+        device.backend().submissions.last().unwrap()[0].waits,
+        [(semaphore, 2)]
+    );
+    assert_eq!(row_copies(&mut device).len(), 2);
+}
+
+#[test]
+fn a_refused_upload_does_not_make_a_video_frame_current() {
+    let mut device = device();
+    let frame = video_frame(&mut device);
+    let note = SurfaceNote {
+        texture: Some(frame),
+        surface: 42,
+        seed: 1,
+    };
+    let mut failed = device.new_command_buffer();
+    failed.seeds.push(note);
+    device.backend().submit_error = Some(Error::OutOfMemory);
+    assert_eq!(device.commit(failed), Err(Error::OutOfMemory));
+
+    let mut retry = device.new_command_buffer();
+    retry.seeds.push(note);
+    device.commit(retry).unwrap();
+    assert_eq!(row_copies(&mut device).len(), 2);
+}
+
+#[test]
+fn an_upload_rejected_after_submission_is_retried() {
+    let mut device = device();
+    device.backend().background_refusals = true;
+    let note = SurfaceNote {
+        texture: Some(video_frame(&mut device)),
+        surface: 42,
+        seed: 1,
+    };
+    let mut failed = device.new_command_buffer();
+    failed.seeds.push(note);
+    device.backend().refuse_next = Some(Error::OutOfMemory);
+    let serial = device.commit(failed).unwrap();
+
+    // A later command buffer cannot publish a seed based on an upload that
+    // may fail, even before the device hears which submission was refused.
+    let mut reading = device.new_command_buffer();
+    reading.seeds.push(note);
+    let next = device.commit(reading).unwrap();
+    assert_eq!(row_copies(&mut device).len(), 2);
+
+    device.backend().finish();
+    assert_eq!(device.poll(), Ok(next));
+    assert_eq!(
+        device.take_submit_failure(0, serial),
+        Some(Error::OutOfMemory)
+    );
+    let mut retry = device.new_command_buffer();
+    retry.seeds.push(note);
+    let retried = device.commit(retry).unwrap();
+    assert_eq!(row_copies(&mut device).len(), 2);
+
+    device.backend().finish();
+    assert_eq!(device.poll(), Ok(retried));
+    let mut reading = device.new_command_buffer();
+    reading.seeds.push(note);
+    device.commit(reading).unwrap();
+    assert!(row_copies(&mut device).is_empty(), "confirmed upload");
+}
+
 /// WindowServer's '&b38' screen surfaces of a 3440 or 1680 wide screen,
 /// over unified memory: the alpha plane's row is the width in bytes, which
 /// an integrated GPU's 256-byte linear rows cannot take. The texture is
@@ -437,14 +566,12 @@ fn a_large_sampled_surface_is_copied_only_where_used_and_changed() {
 
 /// The lock screen's aerial video frame: a 3840x2160 10-bit 4:2:0 surface
 /// of 7680-byte rows, its chroma plane 16 KiB aligned past the luma, in a
-/// 27,872,768-byte buffer, as testers' logs show it. Its device copy takes
-/// every row of both planes at their own offsets, the chroma plane's row of
-/// 1920 two-word texels, so no row of either is left as the copy's zeros
-/// (green, as YCbCr) by the layout.
+/// 27,872,768-byte buffer, as testers' logs show it. A discrete GPU copies
+/// every row of both planes at their own offsets. On a unified-memory GPU
+/// these rows already fit, so sampling a new frame needs no copies.
 #[test]
-fn a_4k_ten_bit_video_frame_copies_both_planes_whole() {
-    let mut device = device();
-    let buffer = buffer(&mut device, 27_872_768);
+fn a_4k_ten_bit_video_frame_copies_both_aligned_planes_only_on_a_discrete_gpu() {
+    let length = 27_872_768;
     let surface = descriptor(
         PixelFormat::Ycbcr10_420_2p,
         3840,
@@ -462,27 +589,30 @@ fn a_4k_ten_bit_video_frame_copies_both_planes_whole() {
             bytes_per_row: 7680,
         },
     ];
-    let texture = device
-        .new_two_plane_texture(buffer, &surface, planes, u32::from_be_bytes(*b"x420"))
-        .unwrap();
-    assert!(device.has_aligned_copy(texture));
-    let mut commands = device.new_command_buffer();
-    commands.surfaces.push(SurfaceNote {
-        texture: Some(texture),
-        surface: 7,
-        seed: 1,
-    });
-    device.commit(commands).unwrap();
-    assert_eq!(
-        row_copies(&mut device),
-        [
-            (true, 0, 3840, [3840, 2160, 1]),
-            (true, chroma, 1920, [1920, 1080, 1]),
-        ]
-    );
     // The last chroma row ends inside the surface.
-    assert!(chroma + 7680 * 1080 <= 27_872_768);
-    device.destroy_texture(texture).unwrap();
+    assert!(chroma + 7680 * 1080 <= length);
+    let copies = [
+        (true, 0, 3840, [3840, 2160, 1]),
+        (true, chroma, 1920, [1920, 1080, 1]),
+    ];
+    for (unified, expected) in [(false, copies.as_slice()), (true, &[])] {
+        let mut device = device();
+        device.capabilities.has_unified_memory = unified;
+        let buffer = buffer(&mut device, length);
+        let texture = device
+            .new_two_plane_texture(buffer, &surface, planes, u32::from_be_bytes(*b"x420"))
+            .unwrap();
+        assert_eq!(device.has_aligned_copy(texture), !unified);
+        let mut commands = device.new_command_buffer();
+        commands.surfaces.push(SurfaceNote {
+            texture: Some(texture),
+            surface: 7,
+            seed: 1,
+        });
+        device.commit(commands).unwrap();
+        assert_eq!(row_copies(&mut device), expected);
+        device.destroy_texture(texture).unwrap();
+    }
 }
 
 /// jon's and dev64's lock screens showed the aerial video's lower rows as
@@ -608,6 +738,7 @@ fn small_surfaces_stay_in_their_rows() {
 #[test]
 fn a_sampled_surface_of_unaligned_rows_is_copied_only_where_used_and_changed() {
     let mut device = device();
+    device.capabilities.has_unified_memory = true;
     let buffer = buffer(&mut device, 8 << 20);
     let surface = descriptor(
         PixelFormat::Ycbcr10_420_2p,

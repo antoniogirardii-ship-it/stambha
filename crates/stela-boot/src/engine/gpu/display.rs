@@ -132,15 +132,25 @@ impl Scanout for KmsScanout {
         self.monitor
     }
 
+    fn ready_for_cpu(&mut self) -> bool {
+        self.display.as_mut().is_none_or(|(name, display)| {
+            self.composition.ready_for_cpu(name, display, self.tsc_hz)
+        })
+    }
+
     fn present(&mut self, rows: &[u8]) -> Result<()> {
+        if !self.ready_for_cpu() {
+            return Err(refuse!(
+                "the GPU is still composing into the scanout buffer"
+            ));
+        }
         self.presented = true;
-        let Some((name, display)) = &mut self.display else {
+        let Some((_, display)) = &mut self.display else {
             // Shown nowhere: a display taken later asks every row of the
             // next frame, its buffers holding none.
             self.look();
             return Ok(());
         };
-        self.composition.settle(name, display, self.tsc_hz);
         console::release();
         let presented = display.present(rows);
         self.blank &= presented.is_err();
@@ -154,12 +164,16 @@ impl Scanout for KmsScanout {
         damage: Option<Range<usize>>,
         fill: &mut dyn FnMut(usize, &mut [u8]) -> Result<()>,
     ) -> Result<bool> {
+        if !self.ready_for_cpu() {
+            return Err(refuse!(
+                "the GPU is still composing into the scanout buffer"
+            ));
+        }
         self.presented = true;
-        let Some((name, display)) = &mut self.display else {
+        let Some((_, display)) = &mut self.display else {
             self.look();
             return Ok(true);
         };
-        self.composition.settle(name, display, self.tsc_hz);
         let prepared = display.prepare_rows(damage, fill)?;
         console::release();
         let presented = prepared.present();

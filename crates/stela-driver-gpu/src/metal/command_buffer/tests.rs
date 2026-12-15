@@ -37,15 +37,15 @@ use crate::metal::{
     resource::TextureDescriptor,
     shader::{
         Access as ShaderAccess, AttributeUse, BufferUse, CompiledShader, DYNAMIC_BICUBIC,
-        NumericClass, Patch, PatchDomain, Provenance, tests::interface,
+        NumericClass, Patch, PatchDomain, Provenance, TextureUse, tests::interface,
     },
     vertex::{
         Attribute, Layout, STRIDE_DYNAMIC, StageInLayout, StageInStep, StageInputDescriptor,
         StepFunction, VertexDescriptor, VertexFormat,
     },
     vulkan::{
-        Access, AttachmentLoadOp, AttachmentStoreOp, CullMode, PipelineBindPoint, PipelineStages,
-        ShaderStages,
+        Access, AttachmentLoadOp, AttachmentStoreOp, BlendFactor, CullMode, PipelineBindPoint,
+        PipelineStages, ShaderStages,
         backend::Requirements,
         command::{Barrier, BufferCopy, BufferImageCopy, GeneratedCommands},
         object::{
@@ -2016,6 +2016,158 @@ fn encoders_after_writes_wait_for_them() {
 }
 
 #[test]
+fn a_mask_written_by_a_pass_is_visible_to_compute_and_fragment_shaders() {
+    let mut resolver = MockResolver::default();
+    let mut commands = CommandBuffer::new(FEATURES);
+    let color = texture(PixelFormat::Rgba8Unorm);
+    let mask = ResourceId::texture(1, 0, 1);
+    commands
+        .begin_render(
+            &mut resolver,
+            pass(&color, StoreAction::Store, false),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+    commands.end_encoding(&mut resolver).unwrap();
+
+    let sample = TextureUse {
+        index: 0,
+        access: ShaderAccess::READ,
+        texture_type: TextureType::D2,
+        numeric: NumericClass::Float,
+    };
+    let mut reader = kernel_state(false);
+    reader.interface.buffers.clear();
+    reader.interface.textures = alloc::vec![sample];
+    commands.begin_compute(DispatchType::Serial).unwrap();
+    commands.set_compute_pipeline_state(&reader).unwrap();
+    commands.set_compute_texture(mask, 0).unwrap();
+    commands
+        .dispatch_threadgroups(
+            &mut resolver,
+            [1, 1, 1],
+            Size {
+                width: 32,
+                height: 1,
+                depth: 1,
+            },
+        )
+        .unwrap();
+    commands.end_encoding(&mut resolver).unwrap();
+
+    let mut composite = pass(&color, StoreAction::Store, false);
+    let target = composite.color[0].as_mut().unwrap();
+    target.view.texture = ImageView(8);
+    target.load_op = AttachmentLoadOp::Load;
+    commands
+        .begin_render(&mut resolver, composite, None, Vec::new())
+        .unwrap();
+    let mut state = render_state(1);
+    state.interfaces[1].textures = alloc::vec![sample];
+    let blend = &mut state.plan.info.color_blend[0];
+    blend.blend_enable = true;
+    blend.src_color = BlendFactor::SrcAlpha;
+    blend.dst_color = BlendFactor::OneMinusSrcAlpha;
+    commands.set_render_pipeline_state(&state).unwrap();
+    commands
+        .set_render_buffer(Stage::Vertex, Some(buffer(3, 256)), 0, 2)
+        .unwrap();
+    commands
+        .set_render_texture(Stage::Fragment, mask, 0)
+        .unwrap();
+    commands
+        .set_scissor_rects(&[ScissorRect {
+            x: 16,
+            y: 8,
+            width: 32,
+            height: 16,
+        }])
+        .unwrap();
+    commands
+        .draw_primitives(&mut resolver, PrimitiveType::Triangle, 0, 3, 1, 0)
+        .unwrap();
+    commands.end_encoding(&mut resolver).unwrap();
+
+    let recording = commit(commands, &mut resolver, (Semaphore(1), 1));
+    let commands = &recording.segments[0].commands;
+    let mask_end = commands
+        .iter()
+        .position(|command| matches!(command, Command::EndRendering))
+        .unwrap();
+    let dispatch = commands
+        .iter()
+        .position(|command| matches!(command, Command::Dispatch(_)))
+        .unwrap();
+    let composite = commands[dispatch..]
+        .iter()
+        .position(|command| matches!(command, Command::BeginRendering(_)))
+        .unwrap()
+        + dispatch;
+    let orders_mask_read = |commands: &[Command], stage| {
+        commands.iter().any(|command| {
+            matches!(command, Command::Barrier(barrier)
+            if barrier.src_stages.contains(PipelineStages::ALL_GRAPHICS)
+                && barrier.src_access.contains(Access::MEMORY_WRITE)
+                && barrier.dst_stages.intersects(stage | PipelineStages::ALL_COMMANDS)
+                && barrier.dst_access.intersects(Access::SHADER_READ | Access::MEMORY_READ))
+        })
+    };
+    assert!(orders_mask_read(
+        &commands[mask_end..dispatch],
+        PipelineStages::COMPUTE_SHADER
+    ));
+    assert!(orders_mask_read(
+        &commands[mask_end..composite],
+        PipelineStages::FRAGMENT_SHADER | PipelineStages::ALL_GRAPHICS
+    ));
+}
+
+#[test]
+fn publishing_writes_to_the_host_does_not_order_later_gpu_reads() {
+    let mut resolver = MockResolver::default();
+    let mut commands = CommandBuffer::new(FEATURES);
+    let source = buffer(4, 64);
+    commands.begin_blit().unwrap();
+    commands
+        .fill_buffer(&mut resolver, source, 0, 64, 0xff)
+        .unwrap();
+    commands.synchronize().unwrap();
+    commands
+        .copy_buffer(source, 0, buffer(5, 64), 0, 64)
+        .unwrap();
+    commands.end_encoding(&mut resolver).unwrap();
+
+    let recording = commit(commands, &mut resolver, (Semaphore(1), 1));
+    let commands = &recording.segments[0].commands;
+    let fill = commands
+        .iter()
+        .position(|command| matches!(command, Command::FillBuffer { .. }))
+        .unwrap();
+    let copy = commands
+        .iter()
+        .position(|command| matches!(command, Command::CopyBuffer { .. }))
+        .unwrap();
+    assert_eq!(
+        commands[fill + 1..copy],
+        [
+            Command::Barrier(Barrier {
+                src_stages: PipelineStages::ALL_COMMANDS,
+                src_access: Access::MEMORY_WRITE,
+                dst_stages: PipelineStages::HOST,
+                dst_access: Access::HOST_READ,
+            }),
+            Command::Barrier(Barrier {
+                src_stages: PipelineStages::ALL_TRANSFER,
+                src_access: Access::TRANSFER_WRITE,
+                dst_stages: PipelineStages::ALL_TRANSFER,
+                dst_access: Access::TRANSFER_READ | Access::TRANSFER_WRITE,
+            }),
+        ]
+    );
+}
+
+#[test]
 fn unaligned_fills_copy_their_edges() {
     let mut resolver = MockResolver::default();
     let mut commands = CommandBuffer::new(FEATURES);
@@ -2766,7 +2918,7 @@ fn large_surface_encodes_write_the_device_copy_and_copy_it_into_the_rows() {
                 .unwrap();
         }
         commands.end_encoding(&mut resolver).unwrap();
-        let counts = commands.planes.counts;
+        let counts = commands.plane_counts;
         let recording = commit(commands, &mut resolver, (Semaphore(1), 1));
         let commands = &recording.segments[0].commands;
         let after = commands
