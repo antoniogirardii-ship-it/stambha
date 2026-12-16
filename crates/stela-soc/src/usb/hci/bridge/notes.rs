@@ -23,8 +23,9 @@ use alloc::{format, string::String};
 use core::fmt;
 use stela_contracts::masked::Mac;
 
-/// Lines a boot's bridge logs; then one line says the log ended.
-pub const NOTES: usize = 512;
+/// Lines a boot's bridge logs; then one line says the log ended. An LE
+/// peer's discovery takes up to [`super::att::LINES`] of them.
+pub const NOTES: usize = 1024;
 
 /// One line of the pairing log.
 #[derive(Debug, Clone, PartialEq, Eq)]
