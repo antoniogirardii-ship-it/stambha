@@ -662,6 +662,16 @@ fn the_old_attachment_order_round_trips_and_is_off_unless_written() {
 }
 
 #[test]
+fn a_lent_mouse_stays_the_guests_only_when_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.bluetooth_mouse_guest);
+    assert!(!plain.to_string().contains(BLUETOOTH_MOUSE_GUEST));
+    let guest = round_trip(&format!("--system {BLUETOOTH_MOUSE_GUEST}"));
+    assert!(guest.bluetooth_mouse_guest);
+    assert!(guest.to_string().contains(BLUETOOTH_MOUSE_GUEST));
+}
+
+#[test]
 fn intel_ccs_round_trips_and_is_off_unless_written() {
     let plain = round_trip("--system");
     assert!(!plain.intel_ccs);

@@ -86,6 +86,12 @@ impl Translator {
             .map_or(self.reports.input_bytes, Descriptor::input_bytes)
     }
 
+    /// The pointer report's ID: `Some(None)` for a device that does not
+    /// number its reports, `None` for one with no pointer report.
+    pub fn pointer_report(&self) -> Option<Option<u8>> {
+        self.reports.pointer.as_ref().map(|pointer| pointer.report)
+    }
+
     /// Whether the device describes a keyboard or a pointer report.
     pub fn is_keyboard_or_pointer(&self) -> bool {
         self.reports.keys.is_some() || self.reports.pointer.is_some()

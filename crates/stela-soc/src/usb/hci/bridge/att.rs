@@ -91,6 +91,15 @@ fn hex(bytes: &[u8]) -> String {
     line
 }
 
+/// A whole PDU of a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pdu {
+    pub handle: u16,
+    pub bytes: Vec<u8>,
+    /// It came in one ACL packet, none of it sent on before.
+    pub whole: bool,
+}
+
 /// A PDU the controller sent in fragments, until its last one comes.
 #[derive(Debug, Clone)]
 struct Partial {
@@ -139,37 +148,44 @@ impl Att {
     /// The lines for an ACL `packet` of a connection, sent by the guest
     /// (`from_guest`) or the peer.
     pub fn packet(&mut self, from_guest: bool, packet: &[u8]) -> Vec<Note> {
+        self.read(from_guest, packet).0
+    }
+
+    /// The line for an ACL `packet` of a connection, sent by the guest
+    /// (`from_guest`) or the peer, and the whole PDU it ends, if it ends
+    /// one: its connection, its bytes and whether it came in this packet.
+    pub fn read(&mut self, from_guest: bool, packet: &[u8]) -> (Vec<Note>, Option<Pdu>) {
         let Some(header) = u16_at(packet, 0) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let handle = header & 0x0fff;
         if !self.le.contains(&handle) {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let data = packet.get(4..).unwrap_or_default();
-        let pdu = if header >> 12 & 0b11 == 0b01 {
+        let (pdu, whole) = if header >> 12 & 0b11 == 0b01 {
             // A continuing fragment: only the peer's are put back together;
             // the guest's packets reach the bridge whole.
             if from_guest {
-                return Vec::new();
+                return (Vec::new(), None);
             }
             let Some(at) = self.partial.iter().position(|p| p.handle == handle) else {
-                return Vec::new();
+                return (Vec::new(), None);
             };
             let partial = &mut self.partial[at];
             partial.pdu.extend_from_slice(data);
             if partial.pdu.len() < partial.length {
-                return Vec::new();
+                return (Vec::new(), None);
             }
             let mut pdu = self.partial.swap_remove(at).pdu;
             pdu.truncate(pdu.len().min(LONGEST));
-            pdu
+            (pdu, false)
         } else {
             let (Some(length), Some(channel)) = (u16_at(data, 0), u16_at(data, 2)) else {
-                return Vec::new();
+                return (Vec::new(), None);
             };
             if channel != ATT {
-                return Vec::new();
+                return (Vec::new(), None);
             }
             let length = usize::from(length);
             let pdu = data.get(4..).unwrap_or_default();
@@ -182,11 +198,19 @@ impl Att {
                         pdu: pdu.to_vec(),
                     });
                 }
-                return Vec::new();
+                return (Vec::new(), None);
             }
-            pdu[..pdu.len().min(length)].to_vec()
+            (pdu[..pdu.len().min(length)].to_vec(), true)
         };
-        self.pdu(from_guest, handle, &pdu).into_iter().collect()
+        let note = self.pdu(from_guest, handle, &pdu).into_iter().collect();
+        (
+            note,
+            Some(Pdu {
+                handle,
+                bytes: pdu,
+                whole,
+            }),
+        )
     }
 
     /// The line for one whole PDU, if one is due.

@@ -499,6 +499,9 @@ impl HostInput {
         if stopped {
             self.remove_stopped(&mut pending);
         }
+        // A Bluetooth LE mouse lent to macOS whose pointer reports the
+        // bridge read: its motion and buttons as a host mouse's.
+        stela_soc::usb::hci::bridge::hogp::take(&mut pending);
         if now.wrapping_sub(self.reported_times) >= super::host::COUNTER_HZ * TIMES_SECONDS {
             self.reported_times = now;
             self.report_times();
