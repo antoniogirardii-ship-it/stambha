@@ -40,9 +40,13 @@ pub const VERIFY_ON_READ: &str = "--verify-on-read";
 pub const UPDATE_RESTORE: &str = mount_interface::UPDATE_RESTORE_OPTION;
 pub const EXTERNAL_DISKS: &str = "--external-disks";
 /// Tether a trusted iPhone's Personal Hotspot into the guest
-/// (`--iphone-tethering`): the phone's USB tethering interface is bound only
-/// with this option, and only beside `--guest-network`.
+/// (`--iphone-tethering`). Every boot does by default now
+/// ([`System::apply_feature_defaults`]); the option is still taken, so a
+/// stick line that names it keeps starting.
 pub const IPHONE_TETHERING: &str = "--iphone-tethering";
+/// Leaves an iPhone's USB tethering interface unbound, where every boot
+/// binds it by default: the phone is then what it was before the driver.
+pub const NO_IPHONE_TETHERING: &str = "--no-iphone-tethering";
 pub const NATIVE_CORES: &str = "--native-cores";
 pub const GUEST_PES: &str = "--guest-pes";
 /// The board's code window in MiB (`--code-window MIB`), in place of the
@@ -64,6 +68,9 @@ pub const DISPLAY_SIZE: &str = "--display-size";
 /// (`--usb-forward 046d:c336`, repeatable, at most four).
 pub const USB_FORWARD: &str = "--usb-forward";
 pub const MAINTENANCE_WRITE: &str = "--maintenance-write";
+/// The stick holds an undo journal for a macOS update in place
+/// (`stela_runtime::pc::undo_journal`), which a boot settles first.
+pub const UNDO_JOURNAL: &str = stela_loader::mount_interface::UNDO_JOURNAL_OPTION;
 /// Host kernels for AMX register operations (`--amx-native on|off|off:OPS`):
 /// on by default; off leaves every one to the reference model, `off:` and
 /// operations' mnemonics, comma separated, those ([`AmxModel`]).
@@ -507,6 +514,14 @@ pub const TLBI_KEEP: &str = "--tlbi-keep";
 /// never writes, so the options revision stays 13.
 pub const I915_GUC: &str = "--i915-guc";
 
+/// Which Linux driver drives an Intel GPU both i915 and xe take
+/// (`--intel-gpu-driver auto|i915|xe`, auto unless given): `xe` has xe drive
+/// a Tiger Lake to Meteor Lake or DG2 GPU in place of i915, an experiment
+/// upstream Linux allows only by force probe ([`crate::intel_driver`]). A
+/// hand-written opt-in for testing that setup never writes, so the options
+/// revision stays 13.
+pub const INTEL_GPU_DRIVER: &str = "--intel-gpu-driver";
+
 /// With `--tlbi-keep on`, also walk every entry verification keeps in full
 /// and drop it, counted as a mismatch, where the walk differs
 /// (`--tlbi-verify-check`): a debug safety mode, hand-written like
@@ -823,9 +838,15 @@ pub struct System {
     pub verify_on_read: bool,
     /// Restore with the inventory's Update identity (`--update-restore`).
     pub update_restore: bool,
+    /// The stick's data partition that holds an undo journal
+    /// ([`UNDO_JOURNAL`]), by its unique GUID: the boot settles the journal
+    /// before it reads the Mac's disk, and an update restore runs under it.
+    pub undo_journal: Option<Guid>,
     /// Use restored's development-board policy to keep and report FDR
-    /// failures while allowing the erase restore to continue
-    /// (`--development-restore`), a degraded mode.
+    /// failures while allowing the restore to continue
+    /// (`--development-restore`), a degraded mode. An update needs it too
+    /// when the disk's system was installed so ([`Self::development_board`]):
+    /// its tickets are the development board's.
     pub development_restore: bool,
     /// The disk's system was installed by a development restore, so it boots
     /// as the same development board; set from its bundle, not a flag.
@@ -952,6 +973,9 @@ pub struct System {
     /// [`I915_GUC`]'s value, unset where the line has none
     /// ([`Self::i915_guc`]).
     pub i915_guc: Option<crate::intel_guc::Setting>,
+    /// [`INTEL_GPU_DRIVER`]'s value, unset where the line has none
+    /// ([`Self::intel_gpu_driver`]).
+    pub intel_gpu_driver: Option<crate::intel_driver::Choice>,
     /// Walk every entry a kept context's verification keeps in full as
     /// well ([`TLBI_VERIFY_CHECK`]).
     pub tlbi_verify_check: bool,
@@ -1049,10 +1073,13 @@ pub struct System {
     /// adapter of its own (`--guest-network`).
     pub guest_network: bool,
     /// Bind a trusted iPhone's USB tethering interface, whose Personal
-    /// Hotspot can then be the guest's network (`--iphone-tethering`). Off
-    /// by default; without it the phone's vendor interface is reported
-    /// unused, as before the driver.
+    /// Hotspot can then be the guest's network (`--iphone-tethering`). A
+    /// parsed line keeps what it says; the boot turns it on unless
+    /// `--no-iphone-tethering` ([`System::apply_feature_defaults`]).
     pub iphone_tethering: bool,
+    /// Keep an iPhone's tethering interface unbound, its vendor interface
+    /// reported unused as before the driver ([`NO_IPHONE_TETHERING`]).
+    pub no_iphone_tethering: bool,
     /// Give the guest's SMC a battery and AC adapter: the host's
     /// (`--battery`) or a synthetic one (`--test-battery PERCENT,STATE`).
     /// Without either the SMC answers as the Mac mini's.
@@ -1132,6 +1159,7 @@ impl Default for System {
             medium_read_ahead: None,
             verify_on_read: false,
             update_restore: false,
+            undo_journal: None,
             development_restore: false,
             development_board: false,
             survey: false,
@@ -1169,6 +1197,7 @@ impl Default for System {
             keep_running_on_panic: false,
             tlbi_keep: None,
             i915_guc: None,
+            intel_gpu_driver: None,
             tlbi_verify_check: false,
             share_aliases: None,
             refill_cap: None,
@@ -1201,6 +1230,7 @@ impl Default for System {
             external_disks: false,
             guest_network: false,
             iphone_tethering: false,
+            no_iphone_tethering: false,
             battery: None,
             ssid: None,
             wifi_key: None,
@@ -1471,6 +1501,11 @@ impl System {
         if self.no_acpi_hardware {
             self.acpi_hardware = false;
         }
+        // An iPhone's USB tethering is on for every boot (experimental): a
+        // phone with Personal Hotspot on is used like a USB Ethernet port,
+        // and one plugged in only to charge is left without a link.
+        // `--iphone-tethering`, which turned it on before, is still taken.
+        self.iphone_tethering = !self.no_iphone_tethering;
     }
 
     /// Whether the pointer is shown at the host's position: on unless
@@ -1483,6 +1518,12 @@ impl System {
     /// Whether i915 may start an Intel GPU's GuC: `--i915-guc`, else auto.
     pub fn i915_guc(&self) -> crate::intel_guc::Setting {
         self.i915_guc.unwrap_or_default()
+    }
+
+    /// Which driver drives an Intel GPU both take: `--intel-gpu-driver`,
+    /// else auto.
+    pub fn intel_gpu_driver(&self) -> crate::intel_driver::Choice {
+        self.intel_gpu_driver.unwrap_or_default()
     }
 
     /// Whether tier 2 runs: `--tier2 on`, or `--tier2-check`.
@@ -1803,6 +1844,7 @@ impl fmt::Display for System {
         line.value(MEDIUM_READ_AHEAD, self.medium_read_ahead)?;
         line.flag(VERIFY_ON_READ, self.verify_on_read)?;
         line.flag(UPDATE_RESTORE, self.update_restore)?;
+        line.value(UNDO_JOURNAL, self.undo_journal)?;
         line.flag("--development-restore", self.development_restore)?;
         for serial in &self.usb_storage {
             line.value("--usb-storage", Some(serial))?;
@@ -1819,6 +1861,7 @@ impl fmt::Display for System {
         line.flag(EXTERNAL_DISKS, self.external_disks)?;
         line.flag("--guest-network", self.guest_network)?;
         line.flag(IPHONE_TETHERING, self.iphone_tethering)?;
+        line.flag(NO_IPHONE_TETHERING, self.no_iphone_tethering)?;
         line.flag(BATTERY, self.battery == Some(Battery::Host))?;
         line.value(
             TEST_BATTERY,
@@ -1892,6 +1935,10 @@ impl fmt::Display for System {
             self.share_aliases.map(|on| if on { "on" } else { "off" }),
         )?;
         line.value(I915_GUC, self.i915_guc.map(crate::intel_guc::Setting::name))?;
+        line.value(
+            INTEL_GPU_DRIVER,
+            self.intel_gpu_driver.map(crate::intel_driver::Choice::name),
+        )?;
         line.value(REFILL_CAP, self.refill_cap)?;
         line.value(LOG_MORE, self.log_more)?;
         line.flag(CORE_TRIAL, self.core_trial)?;
