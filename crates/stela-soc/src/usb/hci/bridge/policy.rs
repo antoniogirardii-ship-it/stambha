@@ -155,13 +155,23 @@ impl Merge {
                 .collect()
         };
         match self {
-            Self::Commands => shadow
-                .iter()
-                .zip(LENT_MASK)
-                .zip(chip)
-                .zip(FORWARD_MASK)
-                .map(|(((s, lent), c), forwarded)| (s | lent) & (!forwarded | c))
-                .collect(),
+            Self::Commands => {
+                let mut commands: Vec<u8> = shadow
+                    .iter()
+                    .zip(LENT_MASK)
+                    .zip(chip)
+                    .zip(FORWARD_MASK)
+                    .map(|(((s, lent), c), forwarded)| (s | lent) & (!forwarded | c))
+                    .collect();
+                // LE Extended Create Connection, which the bridge sends on as
+                // LE Create Connection (octet 26, bit 4) when the controller
+                // has that ([`super::extended`]).
+                let (octet, bit) = super::extended::SUPPORTED;
+                if commands.get(26).is_some_and(|c| c & 1 << 4 != 0) && octet < commands.len() {
+                    commands[octet] |= 1 << bit;
+                }
+                commands
+            }
             Self::Features => shown(0, LMP_FEATURES),
             Self::ExtendedFeatures => {
                 let page = if shadow[0] == 0 { LMP_FEATURES } else { [0; 8] };
