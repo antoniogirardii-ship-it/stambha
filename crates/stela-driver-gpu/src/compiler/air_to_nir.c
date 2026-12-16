@@ -5129,6 +5129,21 @@ call_store(void *translator, LLVMValueRef pointer, nir_def *offset, nir_def *val
    return t->error->kind == STELA_AIR_OK;
 }
 
+/* `quotient`, `dividend` divided by `divisor`, where the divisor is zero as
+ * an Apple GPU gives it: 0 for a zero dividend and all ones otherwise
+ * (measured on an M4, signed and unsigned). NIR leaves it undefined, and
+ * NVIDIA gave the dividend or garbage. A constant divisor folds the
+ * selection away. */
+static nir_def *
+apple_quotient(nir_builder *b, nir_def *dividend, nir_def *divisor, nir_def *quotient)
+{
+   if (dividend->bit_size == 1)
+      return quotient;
+   nir_def *by_zero = nir_ieq_imm(b, divisor, 0);
+   nir_def *all_ones = nir_ineg(b, nir_b2iN(b, nir_ine_imm(b, dividend, 0), dividend->bit_size));
+   return nir_bcsel(b, by_zero, all_ones, quotient);
+}
+
 /* LLVM's conversions to, from and between half, float and bfloat, which
  * converts through single precision: exactly, but from an integer, which
  * would round twice and is refused. */
@@ -5153,8 +5168,8 @@ fp_conversion(struct translator *t, LLVMValueRef inst, LLVMOpcode op)
          return put_value(t, inst, stela_air_float_to_bfloat(&t->b, single), 0);
       if (!value_shape(result, &components, &bits) || bits == 1)
          return fail(t, STELA_AIR_TYPE, "unsupported floating-point conversion types");
-      nir_def *value = op == LLVMFPToSI ? nir_f2iN(&t->b, single, bits) :
-                       op == LLVMFPToUI ? nir_f2uN(&t->b, single, bits) :
+      nir_def *value = op == LLVMFPToSI ? stela_air_nan_to_zero(&t->b, single, nir_f2iN(&t->b, single, bits)) :
+                       op == LLVMFPToUI ? stela_air_nan_to_zero(&t->b, single, nir_f2uN(&t->b, single, bits)) :
                        bits == 16       ? narrow_to_half(t, single) : single;
       return put_value(t, inst, value, 0);
    }
@@ -5174,8 +5189,8 @@ fp_conversion(struct translator *t, LLVMValueRef inst, LLVMOpcode op)
    case LLVMFPTrunc:
       value = bits == 16 ? narrow_to_half(t, a) : nir_f2fN(&t->b, a, bits);
       break;
-   case LLVMFPToSI: value = nir_f2iN(&t->b, a, bits); break;
-   case LLVMFPToUI: value = nir_f2uN(&t->b, a, bits); break;
+   case LLVMFPToSI: value = stela_air_nan_to_zero(&t->b, a, nir_f2iN(&t->b, a, bits)); break;
+   case LLVMFPToUI: value = stela_air_nan_to_zero(&t->b, a, nir_f2uN(&t->b, a, bits)); break;
    case LLVMSIToFP:
       value = source_bits == 1 ? nir_bcsel(&t->b, a, nir_imm_floatN_t(&t->b, -1.0, bits),
                                            nir_imm_floatN_t(&t->b, 0.0, bits)) :
@@ -8132,8 +8147,8 @@ instruction(struct translator *t, LLVMValueRef inst)
       case LLVMAdd: def = nir_iadd(&t->b, a, b); break;
       case LLVMSub: def = nir_isub(&t->b, a, b); break;
       case LLVMMul: def = nir_imul(&t->b, a, b); break;
-      case LLVMUDiv: def = nir_udiv(&t->b, a, b); break;
-      case LLVMSDiv: def = nir_idiv(&t->b, a, b); break;
+      case LLVMUDiv: def = apple_quotient(&t->b, a, b, nir_udiv(&t->b, a, b)); break;
+      case LLVMSDiv: def = apple_quotient(&t->b, a, b, nir_idiv(&t->b, a, b)); break;
       case LLVMURem: def = nir_umod(&t->b, a, b); break;
       case LLVMSRem: def = nir_irem(&t->b, a, b); break;
       case LLVMAnd: def = nir_iand(&t->b, a, b); break;
