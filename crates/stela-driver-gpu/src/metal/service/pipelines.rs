@@ -711,5 +711,3 @@ fn stage_input(request: &NewComputePipelineRequest) -> Result<StageInputDescript
             .map_err(|_| Fault::malformed("index buffer index").value(record.index_buffer_index))?,
     })
 }
-
-
