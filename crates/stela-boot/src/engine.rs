@@ -1482,6 +1482,16 @@ fn run_machine<H: Host>(
             "DISPLAY TRACE enabled: per-swap DCP reports\n"
         ));
     }
+    stela_soc::usb::hci::bridge::hogp::set_on(!options.bluetooth_mouse_guest);
+    output::arguments(format_args!(
+        "BLUETOOTH MOUSE {}\n",
+        if options.bluetooth_mouse_guest {
+            "guest (--bluetooth-mouse-guest): a lent LE mouse's reports reach macOS as sent"
+        } else {
+            "host: a lent LE mouse's pointer reports are read on the host and given to the \
+             guest's USB mouse, as a host mouse's (--bluetooth-mouse-guest leaves them macOS's)"
+        }
+    ));
     if options.host_cursor() {
         let shared = &stela_soc::dcp::host_cursor::HOST_CURSOR;
         shared.enable();

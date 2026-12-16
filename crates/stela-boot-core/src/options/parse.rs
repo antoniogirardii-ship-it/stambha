@@ -198,6 +198,7 @@ impl ParseState<'_> {
             SINGLE_USER => options.single_user = true,
             SCANOUT_MIRROR => options.scanout_mirror = true,
             GPU_STRICT_FAMILIES => options.gpu_strict_families = true,
+            BLUETOOTH_MOUSE_GUEST => options.bluetooth_mouse_guest = true,
             INTEL_CCS => options.intel_ccs = true,
             "--monitor-trace" => options.monitor_trace = true,
             "--display-trace" => options.display_trace = true,

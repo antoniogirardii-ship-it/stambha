@@ -403,6 +403,13 @@ pub const GPU_ASPM: &str = "--gpu-aspm";
 /// 13.
 pub const GPU_STRICT_FAMILIES: &str = "--gpu-strict-families";
 
+/// Leaves a Bluetooth LE mouse lent to macOS macOS's own
+/// (`--bluetooth-mouse-guest`): without it the bridge reads the mouse's
+/// pointer reports on the host and gives them to the guest's USB mouse, so
+/// the host's pointer follows it at the display's rate
+/// (`stela_soc::usb::hci::bridge::hogp`).
+pub const BLUETOOTH_MOUSE_GUEST: &str = "--bluetooth-mouse-guest";
+
 /// Keeps Gen12's CCS aux compression on for Intel GPUs under ANV
 /// (`--intel-ccs`). Without it ANV runs with `INTEL_DEBUG=noccs`, as RADV
 /// runs without DCC: with CCS on, Iris Xe GPUs drew garbled UI and hung in
@@ -794,6 +801,8 @@ pub struct System {
     /// Keep a GPU without multisampled storage images out of Apple4
     /// ([`GPU_STRICT_FAMILIES`]).
     pub gpu_strict_families: bool,
+    /// A lent Bluetooth mouse stays macOS's ([`BLUETOOTH_MOUSE_GUEST`]).
+    pub bluetooth_mouse_guest: bool,
     /// Keep Intel's CCS compression on ([`INTEL_CCS`]).
     pub intel_ccs: bool,
     /// The NVRAM boot volume the loader chose (`--boot-volume`), naming the
@@ -1142,6 +1151,7 @@ impl Default for System {
             bundle_repair: false,
             scanout_mirror: false,
             gpu_strict_families: false,
+            bluetooth_mouse_guest: false,
             intel_ccs: false,
             boot_command: None,
             upgrade: false,
@@ -1825,6 +1835,7 @@ impl fmt::Display for System {
         line.flag(boot_selection::BUNDLE_REPAIR_OPTION, self.bundle_repair)?;
         line.flag(SCANOUT_MIRROR, self.scanout_mirror)?;
         line.flag(GPU_STRICT_FAMILIES, self.gpu_strict_families)?;
+        line.flag(BLUETOOTH_MOUSE_GUEST, self.bluetooth_mouse_guest)?;
         line.flag(INTEL_CCS, self.intel_ccs)?;
         line.flag(boot_selection::UPGRADE_OPTION, self.upgrade)?;
         line.flag(

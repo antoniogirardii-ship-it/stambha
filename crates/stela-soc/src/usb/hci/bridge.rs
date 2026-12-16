@@ -78,6 +78,7 @@ pub mod acl;
 pub mod att;
 pub mod autoconnect;
 pub mod extended;
+pub mod hogp;
 pub mod l2cap;
 pub mod link;
 pub mod notes;
@@ -342,6 +343,8 @@ pub struct Bridge {
     signals: l2cap::Signals,
     /// The LE connections' attribute protocol, for the log.
     att: att::Att,
+    /// A lent LE mouse's HID discovery, to read its pointer on the host.
+    hogp: hogp::Hogp,
     /// The pairing log until taken, and the lines it had this boot.
     notes: Vec<Note>,
     noted: usize,
@@ -514,6 +517,7 @@ impl Bridge {
             acl: acl::Acl::default(),
             signals: l2cap::Signals::default(),
             att: att::Att::default(),
+            hogp: hogp::Hogp::default(),
             notes: Vec::new(),
             noted: 0,
             own: VecDeque::new(),
@@ -570,6 +574,7 @@ impl Bridge {
         self.acl.forget();
         self.signals.forget();
         self.att.forget();
+        self.hogp.forget();
         self.credits = 1;
         self.resync = true;
     }
@@ -584,7 +589,7 @@ impl Bridge {
                 acl::Taken::Queued(sent) => {
                     self.note(notes::smp(true, packet));
                     self.note_signals(true, packet);
-                    self.note_att(true, packet);
+                    let _ = self.note_att(true, packet);
                     self.note_data();
                     return (chip_acl(sent).collect(), false);
                 }
@@ -601,7 +606,8 @@ impl Bridge {
 
     /// Whether ACL data from the controller reaches the guest: only for a
     /// connection the guest was told of, while the controller is not kept
-    /// out and the bridge has not fallen back.
+    /// out and the bridge has not fallen back, and not a lent mouse's
+    /// pointer report the host reads ([`hogp`]).
     pub fn chip_acl(&mut self, packet: &[u8]) -> bool {
         if self.fallen.is_some() || self.resync || !self.acl.from_chip(packet) {
             self.counters.dropped += 1;
@@ -609,16 +615,24 @@ impl Bridge {
         }
         self.note(notes::smp(false, packet));
         self.note_signals(false, packet);
-        self.note_att(false, packet);
-        true
+        // A lent mouse's pointer report read on the host never reaches
+        // the guest ([`hogp`]).
+        !self.note_att(false, packet)
     }
 
     /// Logs the attribute protocol of an LE connection's ACL `packet`
-    /// ([`att`]).
-    fn note_att(&mut self, from_guest: bool, packet: &[u8]) {
-        for note in self.att.packet(from_guest, packet) {
+    /// ([`att`]) and follows its HID discovery ([`hogp`]): whether the
+    /// packet is a pointer report the host read.
+    fn note_att(&mut self, from_guest: bool, packet: &[u8]) -> bool {
+        let (notes, pdu) = self.att.read(from_guest, packet);
+        for note in notes {
             self.note(Some(note));
         }
+        let taken =
+            pdu.is_some_and(|pdu| self.hogp.pdu(from_guest, pdu.handle, &pdu.bytes, pdu.whole));
+        let announcement = self.hogp.take_announcement();
+        self.note(announcement);
+        taken
     }
 
     /// Logs the L2CAP signalling and AVDTP signals of a connection's ACL
@@ -990,6 +1004,7 @@ impl Bridge {
         self.acl.forget();
         self.signals.forget();
         self.att.forget();
+        self.hogp.forget();
         steps.extend(self.next(now));
         steps
     }
@@ -1197,6 +1212,7 @@ impl Bridge {
             [DISCONNECTION_COMPLETE, 4, 0, low, high, _] => {
                 self.signals.closed(handle(low, high));
                 self.att.closed(handle(low, high));
+                self.hogp.closed(handle(low, high));
                 return self.acl.close(handle(low, high));
             }
             // LE (Enhanced) Connection Complete: the guest initiated it, so
@@ -1214,6 +1230,7 @@ impl Bridge {
                 if status == 0 {
                     self.acl.open(handle(low, high), acl::Transport::Le);
                     self.att.opened_le(handle(low, high));
+                    self.hogp.opened_le(handle(low, high));
                     self.came_up = true;
                 }
             }
@@ -1257,6 +1274,7 @@ impl Bridge {
                 self.acl.reset();
                 self.signals.forget();
                 self.att.forget();
+                self.hogp.forget();
                 self.started = true;
             }
             _ => {}
