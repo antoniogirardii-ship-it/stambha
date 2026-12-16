@@ -13,9 +13,21 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      app_run:
+        # GitHub sometimes finds no macos-15-intel runner for this fork
+        # ("not acquired by Runner of type hosted"): the app job then never
+        # starts and nothing after it runs. Stela.app comes only from
+        # guest/stela-app, so an earlier run's stela-app artifact (kept 7
+        # days) serves when those sources did not change since that run.
+        description: "Reuse Stela.app from this earlier run (its id); empty builds it"
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  # download-artifact reads stela-app from another run when app_run is set.
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -65,6 +77,7 @@ jobs:
 
   app:
     needs: version
+    if: ${{ !inputs.app_run }}
     # macos-15-intel: neither macos-26 nor macos-15 arm64 runners were
     # acquired for this fork ("not acquired by Runner of type hosted").
     # Stela.app needs only Swift 5.9 and macOS 13
@@ -93,6 +106,8 @@ jobs:
 
   efi:
     needs: [version, app]
+    # With app_run set the app job is skipped, which would skip this job too.
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.app.result == 'success' || (needs.app.result == 'skipped' && inputs.app_run)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
@@ -173,6 +188,8 @@ jobs:
         with:
           name: stela-app
           path: app
+          run-id: ${{ inputs.app_run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Unpack Stela.app
         run: |
@@ -247,6 +264,8 @@ jobs:
 
   cli:
     needs: [version, efi]
+    # A skipped app job upstream would skip this job as well.
+    if: ${{ !cancelled() && needs.efi.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
