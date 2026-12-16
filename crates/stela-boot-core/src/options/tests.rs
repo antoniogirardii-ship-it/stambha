@@ -652,6 +652,16 @@ fn strict_gpu_families_round_trip_and_are_off_unless_written() {
 }
 
 #[test]
+fn the_old_attachment_order_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.gpu_old_attachment_order);
+    assert!(!plain.to_string().contains(GPU_OLD_ATTACHMENT_ORDER));
+    let old = round_trip(&format!("--system {GPU_OLD_ATTACHMENT_ORDER}"));
+    assert!(old.gpu_old_attachment_order);
+    assert!(old.to_string().contains(GPU_OLD_ATTACHMENT_ORDER));
+}
+
+#[test]
 fn intel_ccs_round_trips_and_is_off_unless_written() {
     let plain = round_trip("--system");
     assert!(!plain.intel_ccs);

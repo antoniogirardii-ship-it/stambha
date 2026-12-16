@@ -3964,6 +3964,17 @@ fn start_devices(
             stela_drivers::gpu::metal::capabilities::set_strict_families(
                 options.gpu_strict_families,
             );
+            #[cfg(feature = "nvk")]
+            stela_drivers::gpu::metal::command_buffer::render::set_instance_splits(
+                !options.gpu_old_attachment_order,
+            );
+            if options.gpu_old_attachment_order {
+                output::arguments(format_args!(
+                    "GPU ATTACHMENT ORDER old ({}): a storage access follows the blend unit \
+                     by a by-region barrier, as before PR #141\n",
+                    stela_boot_core::options::GPU_OLD_ATTACHMENT_ORDER
+                ));
+            }
             if options.gpu_strict_families {
                 output::arguments(format_args!(
                     "GPU FAMILIES strict ({}): a GPU without multisampled storage images stays \

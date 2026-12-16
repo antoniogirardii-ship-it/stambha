@@ -373,6 +373,31 @@ pub(crate) const ATTACHMENT_PATHS: Barrier = Barrier {
         .union(Access::COLOR_ATTACHMENT_WRITE),
 };
 
+/// Whether a storage access that follows the blend unit ends the pass
+/// instance and resumes with one that loads the stored image, with memory
+/// barriers (PR #141's ordering), rather than only a by-region barrier as
+/// before it. `--gpu-old-attachment-order` turns it off, to compare.
+static INSTANCE_SPLITS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+/// Sets [`INSTANCE_SPLITS`], before the first pass.
+pub fn set_instance_splits(on: bool) {
+    INSTANCE_SPLITS.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn instance_splits() -> bool {
+    INSTANCE_SPLITS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The barrier between the two attachment paths: a memory barrier, or the
+/// by-region one of the old ordering.
+fn paths_barrier() -> Command {
+    if instance_splits() {
+        Command::Barrier(ATTACHMENT_PATHS)
+    } else {
+        Command::RegionBarrier(ATTACHMENT_PATHS)
+    }
+}
+
 /// The most bytes of imageblock data a pass allocates.
 const MAX_IMAGEBLOCK_MEMORY: u64 = 1 << 30;
 
@@ -478,7 +503,11 @@ impl CommandBuffer {
         // A clear writes the attachment's tile memory, as the blend unit
         // does; a load leaves the image as it was. A memoryless attachment
         // is never reloaded, so ending the instance cannot keep its clear.
+        let splits = instance_splits();
         let attachment_paths = core::array::from_fn(|index| {
+            if !splits {
+                return AttachmentPath::Blend;
+            }
             let clear = pass.color.get(index).is_some_and(|color| {
                 color.as_ref().is_some_and(|color| {
                     !color.memoryless && color.load_op == AttachmentLoadOp::Clear
@@ -601,7 +630,7 @@ impl CommandBuffer {
         self.recorder.pause_statistics();
         // The store operations follow the functions' storage writes.
         if state.attachment_paths.contains(&AttachmentPath::Storage) {
-            self.recorder.push(Command::Barrier(ATTACHMENT_PATHS));
+            self.recorder.push(paths_barrier());
         }
         self.recorder.push(Command::EndRendering);
         self.recorder.resume_statistics(resolver, false)?;
@@ -2089,9 +2118,13 @@ impl CommandBuffer {
         // not a by-region one: a storage access is not a framebuffer-space
         // stage.
         if render.attachment_paths.contains(&AttachmentPath::Storage) {
-            self.recorder.push(Command::Barrier(ATTACHMENT_PATHS));
+            self.recorder.push(paths_barrier());
         }
-        render.attachment_paths = [AttachmentPath::None; MAX_COLOR_ATTACHMENTS];
+        render.attachment_paths = if instance_splits() {
+            [AttachmentPath::None; MAX_COLOR_ATTACHMENTS]
+        } else {
+            [AttachmentPath::Blend; MAX_COLOR_ATTACHMENTS]
+        };
         self.recorder.push(Command::EndRendering);
         between(&mut self.recorder);
         let index = self.recorder.commands().len();
@@ -2553,6 +2586,31 @@ impl CommandBuffer {
         blended: u32,
     ) -> Result<()> {
         let blended = blended & !storage;
+        if !instance_splits() {
+            // The ordering before PR #141: a by-region barrier where the
+            // paths meet, inside the instance.
+            self.place_color_copies(resolver, storage)?;
+            let render = render(&mut self.encoder)?;
+            let waits = (0..MAX_COLOR_ATTACHMENTS).any(|index| {
+                let path = render.attachment_paths[index];
+                storage & 1 << index != 0 && path == AttachmentPath::Blend
+                    || blended & 1 << index != 0 && path == AttachmentPath::Storage
+            });
+            if waits {
+                render.attachment_paths = [AttachmentPath::None; MAX_COLOR_ATTACHMENTS];
+            }
+            for (index, path) in render.attachment_paths.iter_mut().enumerate() {
+                if storage & 1 << index != 0 {
+                    *path = AttachmentPath::Storage;
+                } else if blended & 1 << index != 0 && *path == AttachmentPath::None {
+                    *path = AttachmentPath::Blend;
+                }
+            }
+            if waits {
+                self.recorder.push(Command::RegionBarrier(ATTACHMENT_PATHS));
+            }
+            return Ok(());
+        }
         let (split, barrier) = {
             let render = render(&mut self.encoder)?;
             let mut split = false;

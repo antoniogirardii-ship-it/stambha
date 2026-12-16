@@ -403,6 +403,13 @@ pub const GPU_ASPM: &str = "--gpu-aspm";
 /// 13.
 pub const GPU_STRICT_FAMILIES: &str = "--gpu-strict-families";
 
+/// Orders a fragment function's storage access of an attachment after the
+/// blend unit's writes as before PR #141, with a by-region barrier inside
+/// the pass instance, rather than ending the instance and resuming with one
+/// that loads the stored image (`--gpu-old-attachment-order`): to compare
+/// the two on the same build.
+pub const GPU_OLD_ATTACHMENT_ORDER: &str = "--gpu-old-attachment-order";
+
 /// Keeps Gen12's CCS aux compression on for Intel GPUs under ANV
 /// (`--intel-ccs`). Without it ANV runs with `INTEL_DEBUG=noccs`, as RADV
 /// runs without DCC: with CCS on, Iris Xe GPUs drew garbled UI and hung in
@@ -794,6 +801,8 @@ pub struct System {
     /// Keep a GPU without multisampled storage images out of Apple4
     /// ([`GPU_STRICT_FAMILIES`]).
     pub gpu_strict_families: bool,
+    /// The attachment ordering before PR #141 ([`GPU_OLD_ATTACHMENT_ORDER`]).
+    pub gpu_old_attachment_order: bool,
     /// Keep Intel's CCS compression on ([`INTEL_CCS`]).
     pub intel_ccs: bool,
     /// The NVRAM boot volume the loader chose (`--boot-volume`), naming the
@@ -1142,6 +1151,7 @@ impl Default for System {
             bundle_repair: false,
             scanout_mirror: false,
             gpu_strict_families: false,
+            gpu_old_attachment_order: false,
             intel_ccs: false,
             boot_command: None,
             upgrade: false,
@@ -1825,6 +1835,7 @@ impl fmt::Display for System {
         line.flag(boot_selection::BUNDLE_REPAIR_OPTION, self.bundle_repair)?;
         line.flag(SCANOUT_MIRROR, self.scanout_mirror)?;
         line.flag(GPU_STRICT_FAMILIES, self.gpu_strict_families)?;
+        line.flag(GPU_OLD_ATTACHMENT_ORDER, self.gpu_old_attachment_order)?;
         line.flag(INTEL_CCS, self.intel_ccs)?;
         line.flag(boot_selection::UPGRADE_OPTION, self.upgrade)?;
         line.flag(
