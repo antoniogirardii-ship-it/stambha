@@ -504,6 +504,11 @@ conversions_follow_their_names(void)
               "call half @air.convert.f.f16.f.f32(float 1.5)", 0x3e00);
    CHECK_FOLD("declare float @air.convert.f.f32.u.i16(i16)\n", "float",
               "call float @air.convert.f.f32.u.i16(i16 -1)", f32(65535.0f));
+   /* A NaN converts to 0, as on an Apple GPU (measured on an M4). */
+   CHECK_FOLD("declare i32 @air.convert.s.i32.f.f32(float)\n", "i32",
+              "call i32 @air.convert.s.i32.f.f32(float 0x7FF8000000000000)", 0);
+   CHECK_FOLD("declare i32 @air.convert.u.i32.f.f32(float)\n", "i32",
+              "call i32 @air.convert.u.i32.f.f32(float 0x7FF8000000000000)", 0);
    /* A bool converts as zero or one; anything nonzero is true. */
    CHECK_FOLD("declare float @air.convert.f.f32.u.i1(i1)\n", "float",
               "call float @air.convert.f.f32.u.i1(i1 true)", f32(1.0f));
@@ -530,6 +535,13 @@ fast_functions_meet_their_bounds(void)
                         "call float @air.fast_asin.f32(float 0.5)");
    int64_t asin_error = (int64_t)asin - (int64_t)f32(0.52359877559829887f);
    assert(asin_error >= -5 && asin_error <= 5);
+   /* Past [-1, 1] fast asin and acos are NaN, as on an Apple GPU. */
+   uint64_t outside = fold("declare float @air.fast_asin.f32(float)\n", "float",
+                           "call float @air.fast_asin.f32(float 2.0)");
+   assert(((uint32_t)outside & 0x7fffffffu) > 0x7f800000u);
+   outside = fold("declare float @air.fast_acos.f32(float)\n", "float",
+                  "call float @air.fast_acos.f32(float -1.5)");
+   assert(((uint32_t)outside & 0x7fffffffu) > 0x7f800000u);
    uint64_t atan = fold("declare float @air.fast_atan.f32(float)\n", "float",
                         "call float @air.fast_atan.f32(float 1.0)");
    int64_t atan_error = (int64_t)atan - (int64_t)f32(0.78539816339744831f);

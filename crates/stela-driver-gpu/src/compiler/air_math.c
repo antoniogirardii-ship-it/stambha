@@ -217,6 +217,14 @@ fast_arctangent(nir_builder *b, nir_def *y, nir_def *x)
    return nir_bcsel(b, nan, nir_fadd(b, x, y), a);
 }
 
+/* `value`, NaN where |x| > 1. */
+static nir_def *
+outside_unit(nir_builder *b, nir_def *x, nir_def *value)
+{
+   nir_def *nan = nir_fadd_imm(b, nir_fmul_imm(b, value, 0.0), NAN);
+   return nir_bcsel(b, nir_fgt_imm(b, nir_fabs(b, x), 1.0), nan, value);
+}
+
 /* Fast asin, acos, atan or atan2 of single-precision operands, or NULL for
  * another operation: asin(x) = atan2(x, sqrt((1 - x)(1 + x))) and acos(x)
  * = atan2(sqrt((1 - x)(1 + x)), x), whose product keeps its precision near
@@ -232,8 +240,11 @@ fast_inverse(nir_builder *b, enum operation operation, nir_def **s)
    switch (operation) {
    case ATAN: return fast_arctangent(b, x, nir_imm_floatN_t(b, 1.0, 32));
    case ATAN2: return fast_arctangent(b, x, s[1]);
-   case ASIN: return fast_arctangent(b, x, cosine);
-   case ACOS: return fast_arctangent(b, cosine, x);
+   /* Past [-1, 1] an Apple GPU answers NaN (measured on an M4); the
+    * square root's NaN would not reach the result, as fast math lets the
+    * arctangent's NaN test fold away and its minimum and maximum drop NaN. */
+   case ASIN: return outside_unit(b, x, fast_arctangent(b, x, cosine));
+   case ACOS: return outside_unit(b, x, fast_arctangent(b, cosine, x));
    default: return NULL;
    }
 }
@@ -774,6 +785,15 @@ boolean(LLVMTypeRef type)
           LLVMGetIntTypeWidth(element) == 1;
 }
 
+nir_def *
+stela_air_nan_to_zero(nir_builder *b, nir_def *x, nir_def *converted)
+{
+   bool half = x->bit_size == 16;
+   nir_def *magnitude = nir_iand_imm(b, x, half ? 0x7fff : 0x7fffffff);
+   nir_def *nan = nir_uge_imm(b, magnitude, half ? 0x7c01 : 0x7f800001);
+   return nir_bcsel(b, nan, nir_imm_zero(b, converted->num_components, converted->bit_size), converted);
+}
+
 /* "air.convert.<to>.<from>": each type is "f." with a float type, or "s."
  * or "u." with an integer type; a bool is "u.i1", true converting to one.
  * A bfloat converts through single precision, exact for every source but an
@@ -836,7 +856,7 @@ convert(const struct stela_air_call_context *c, LLVMValueRef call, LLVMValueRef 
    else if (to_float)
       *result = from_sign == 0 ? nir_i2fN(b, x, to_bits) : nir_u2fN(b, x, to_bits);
    else if (from_float)
-      *result = to_sign == 0 ? nir_f2iN(b, x, to_bits) : nir_f2uN(b, x, to_bits);
+      *result = stela_air_nan_to_zero(b, x, to_sign == 0 ? nir_f2iN(b, x, to_bits) : nir_f2uN(b, x, to_bits));
    else
       *result = from_sign == 0 ? nir_i2iN(b, x, to_bits) : nir_u2uN(b, x, to_bits);
    if (to_bfloat)
