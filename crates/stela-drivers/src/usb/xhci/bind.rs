@@ -80,8 +80,10 @@ pub(crate) fn bind_with_provider(
     }
     // A device the boot lends whole gets no class driver: the guest's
     // drivers take it ([`crate::usb::forwarding::reserve`]). One arriving
-    // after boot binds as usual, as nothing would claim it.
-    if !shared.borrow().after_boot
+    // after boot binds as usual, as nothing would claim it, unless it is a
+    // lent one that left the bus: the engine lends it again
+    // ([`crate::usb::forwarding::awaited`]).
+    if (!shared.borrow().after_boot || crate::usb::forwarding::awaited(&device.descriptor))
         && device.descriptor[4] != HUB_CLASS
         && crate::usb::forwarding::reserved(&device.descriptor)
     {

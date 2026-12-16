@@ -176,6 +176,9 @@ pub struct HostUsb {
     timer: PollTimer,
     /// Where the last poll's time went ([`Self::split`]).
     split: Split<PIECES>,
+    /// Devices lent whole that came back to the bus, claimed again for
+    /// their guest ports ([`Self::take_returned`]).
+    returned: Vec<super::forward::Returned>,
 }
 
 impl HostUsb {
@@ -212,6 +215,7 @@ impl HostUsb {
             firmware,
             root,
             kept: Vec::new(),
+            returned: Vec::new(),
             _storage: storage,
             timer: PollTimer::new(tsc_hz / POLL_HZ, super::host::rdtsc()),
             split: Split::new(PIECE_NAMES),
@@ -253,6 +257,12 @@ impl HostUsb {
             room,
             self.root,
         )
+    }
+
+    /// The devices lent whole that came back since last taken, claimed
+    /// again ([`super::forward::HostForwarded::reattach`]).
+    pub fn take_returned(&mut self) -> Vec<super::forward::Returned> {
+        core::mem::take(&mut self.returned)
     }
 
     pub fn firmware_missing(&self) -> bool {
@@ -301,8 +311,15 @@ impl HostUsb {
             } else {
                 timed || host.attachment_due()
             };
+            let returned = &mut self.returned;
             let changes = due.then(|| {
-                let changes = host.poll_after_boot(&mut self.dma, firmware);
+                let mut changes = host.poll_after_boot(&mut self.dma, firmware);
+                // A device lent whole that left the bus and came back
+                // (`stela_drivers::usb::forwarding::awaited`) is claimed
+                // again here, under the same lock, for its guest port.
+                for device in core::mem::take(&mut changes.added.forwardable) {
+                    returned.push(super::forward::Returned::claim(device, host, &mut self.dma));
+                }
                 // A new device's driver may have found its firmware missing;
                 // the record is reached under the same lock, and printed
                 // after it.

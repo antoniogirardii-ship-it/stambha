@@ -25,7 +25,8 @@ mod transfer;
 /// The devices the boot lends whole to the guest (`--usb-forward`), as
 /// vendor and product IDs: the probe binds no class driver to one and
 /// reports it in [`xhci::Found::forwardable`], for the engine to claim. A
-/// device arriving after boot is not held back: it binds as usual.
+/// device arriving after boot is not held back, it binds as usual, unless
+/// it is one the boot lent that left the bus ([`awaited`]).
 static RESERVED: [AtomicU32; MAX_RESERVED] = [const { AtomicU32::new(0) }; MAX_RESERVED];
 /// How many devices one boot lends whole.
 pub const MAX_RESERVED: usize = 4;
@@ -42,6 +43,59 @@ pub fn reserve(ids: &[(u16, u16)]) {
         });
         entry.store(value, Ordering::Relaxed);
     }
+}
+
+/// The devices lent whole that left the bus, as vendor and product IDs,
+/// until they come back: one that does is held back from the host's
+/// drivers after boot too, for the engine to lend again on the guest's
+/// same port (Antonio's G213, unplugged and plugged back in, became the
+/// host's generic keyboard again and G HUB lost it).
+static AWAITED: [AtomicU32; MAX_RESERVED] = [const { AtomicU32::new(0) }; MAX_RESERVED];
+
+fn id_value(vendor: u16, product: u16) -> u32 {
+    u32::from(vendor) << 16 | u32::from(product)
+}
+
+fn descriptor_value(descriptor: &[u8; 18]) -> u32 {
+    id_value(
+        u16::from_le_bytes([descriptor[8], descriptor[9]]),
+        u16::from_le_bytes([descriptor[10], descriptor[11]]),
+    )
+}
+
+/// A device lent whole left the bus: the next of its IDs to arrive is held
+/// back for the engine ([`awaited`]).
+pub fn await_return(vendor: u16, product: u16) {
+    let value = id_value(vendor, product);
+    if value == 0 || AWAITED.iter().any(|e| e.load(Ordering::Relaxed) == value) {
+        return;
+    }
+    for entry in &AWAITED {
+        if entry
+            .compare_exchange(0, value, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+/// The device of these IDs is lent again: one more arriving binds as usual.
+pub fn returned(vendor: u16, product: u16) {
+    let value = id_value(vendor, product);
+    for entry in &AWAITED {
+        let _ = entry.compare_exchange(value, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
+/// Whether the device whose descriptor is `descriptor` is a lent one that
+/// left the bus, awaited back.
+pub fn awaited(descriptor: &[u8; 18]) -> bool {
+    let value = descriptor_value(descriptor);
+    value != 0
+        && AWAITED
+            .iter()
+            .any(|entry| entry.load(Ordering::Relaxed) == value)
 }
 
 /// Whether the device whose descriptor is `descriptor` is reserved.
@@ -291,6 +345,18 @@ impl xhci::Host {
 mod tests {
     mod native;
     use super::*;
+
+    #[test]
+    fn a_lent_device_that_left_is_awaited_until_it_is_lent_again() {
+        let mut descriptor = [0u8; 18];
+        descriptor[8..12].copy_from_slice(&[0x6d, 0x04, 0x36, 0xc3]);
+        assert!(!awaited(&descriptor));
+        await_return(0x046d, 0xc336);
+        await_return(0x046d, 0xc336);
+        assert!(awaited(&descriptor));
+        returned(0x046d, 0xc336);
+        assert!(!awaited(&descriptor));
+    }
     use crate::{bus::dma::TestRegion, usb::xhci::model};
     use alloc::{rc::Rc, vec};
     use core::cell::RefCell;
