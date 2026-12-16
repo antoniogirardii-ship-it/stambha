@@ -210,6 +210,7 @@ impl ParseState<'_> {
             SCANOUT_MIRROR => options.scanout_mirror = true,
             GPU_ORDER_BLENDS => options.gpu_order_blends = true,
             GPU_STRICT_FAMILIES => options.gpu_strict_families = true,
+            BLUETOOTH_MOUSE_GUEST => options.bluetooth_mouse_guest = true,
             INTEL_CCS => options.intel_ccs = true,
             NVME_APST_OFF => options.nvme_apst_off = true,
             "--monitor-trace" => options.monitor_trace = true,
