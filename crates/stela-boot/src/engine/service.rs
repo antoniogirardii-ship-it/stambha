@@ -346,6 +346,12 @@ impl Service {
             if let Some(input) = input.as_mut() {
                 input.add(arrived);
             }
+            let returned = usb.take_returned();
+            if !returned.is_empty()
+                && let Some(forwarded) = forwarded.as_mut()
+            {
+                forwarded.reattach(returned, devices);
+            }
             // The part's time holds the console's input before it: the
             // host's port is read outside every lock.
             let console = fed.wrapping_sub(now);

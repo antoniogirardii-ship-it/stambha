@@ -395,6 +395,36 @@ fn a_device_that_left_stalls_everything() {
 }
 
 #[test]
+fn a_device_that_left_disconnects_and_one_lent_again_enumerates_anew() {
+    let mut f = configured();
+    assert!(f.attached());
+    f.deliver([Answer::Gone]);
+    assert!(!f.attached());
+    f.reattach();
+    assert!(f.attached());
+    assert_eq!(f.counters().configured, 0);
+    // The guest enumerates it as plugged in: its descriptors are answered
+    // here, and its configuration is the host's managed operation again.
+    let mut log = Vec::new();
+    let mut host = host_answering(&mut log, |_| Some(Vec::new()));
+    let device = transfer(
+        &mut f,
+        setup(0x80, GET_DESCRIPTOR, 0x0100, 0, 18),
+        &[],
+        &mut host,
+    );
+    assert_eq!(device.unwrap(), g213().device);
+    transfer(&mut f, setup(0, SET_ADDRESS, 7, 0, 0), &[], &mut host).unwrap();
+    transfer(&mut f, setup(0, SET_CONFIGURATION, 1, 0, 0), &[], &mut host).unwrap();
+    drop(host);
+    assert_eq!(f.counters().configured, 1);
+    assert!(
+        log.iter().any(|ask| matches!(ask, Ask::Configure { .. })),
+        "{log:?}"
+    );
+}
+
+#[test]
 fn a_bus_reset_forgets_the_configuration() {
     let mut f = configured();
     f.reset().unwrap();

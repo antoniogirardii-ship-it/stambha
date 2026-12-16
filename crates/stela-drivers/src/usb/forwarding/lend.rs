@@ -193,6 +193,11 @@ impl<P: Port> Lender<P> {
         &self.counters
     }
 
+    /// Whether the guest was told the device is gone.
+    pub fn gone(&self) -> bool {
+        self.gone_told
+    }
+
     fn failed(&mut self, error: &BlockError) {
         self.counters.last_error = Some(alloc::format!("{error:?}"));
     }

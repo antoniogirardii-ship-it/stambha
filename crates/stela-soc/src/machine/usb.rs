@@ -311,6 +311,17 @@ impl AppleDevices {
         }
     }
 
+    /// The `index`th device lent whole came back to the host's bus and is
+    /// lent again: its port connects anew.
+    pub fn forwarded_reattach(&mut self, index: usize) {
+        if let Some(device) = self
+            .usb_forwarded()
+            .and_then(|forwarded| forwarded.get_mut(index))
+        {
+            device.reattach();
+        }
+    }
+
     /// The `index`th device lent whole's counters.
     pub fn forwarded_counters(&mut self, index: usize) -> Option<UsbForwardedCounters> {
         Some(self.usb_forwarded()?.get(index)?.counters())

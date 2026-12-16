@@ -15,6 +15,14 @@
 //! A device that could not be claimed is left to the host's own drivers
 //! the next boot, and said so; this boot it is unused, as the probe left it
 //! unbound.
+//!
+//! A lent device that leaves the bus disconnects its guest port, so macOS
+//! lets it go, and is awaited back (`stela_drivers::usb::forwarding::
+//! await_return`): plugged in again, the probe binds it no class driver,
+//! the USB poll claims it again ([`Returned::claim`]), and the service lends
+//! it to the same guest port ([`HostForwarded::reattach`]), which connects
+//! anew and macOS enumerates it as plugged in. Before, it came back as the
+//! host's generic keyboard, and its maker's utility lost it.
 use super::{output, parallel, storage::RestoreRoot};
 use alloc::{string::String, vec::Vec};
 use stela_drivers::{
@@ -110,6 +118,35 @@ impl Lent {
     }
 }
 
+/// A lent device that came back to the host's bus, claimed again.
+pub(super) struct Returned {
+    ids: (u16, u16),
+    location: String,
+    name: String,
+    claimed: Result<Lender, stela_drivers::block::BlockError>,
+}
+
+impl Returned {
+    /// Claim `device` from `host` again, as the boot's claim does. Called
+    /// in the loader's root with the host drivers' lock held.
+    pub(super) fn claim(
+        device: xhci::Device,
+        host: &mut xhci::Host,
+        dma: &mut dyn DmaAllocator,
+    ) -> Self {
+        let value = device.configuration_value();
+        let claimed = host
+            .forward_device(device.id)
+            .and_then(|owner| Lender::claim(owner, value, dma));
+        Self {
+            ids: ids(&device),
+            location: device.location.clone(),
+            name: alloc::format!("{:?}", device.name()),
+            claimed,
+        }
+    }
+}
+
 /// The devices lent whole, in the guest hub's port order.
 pub(super) struct HostForwarded {
     lent: Vec<Lent>,
@@ -185,6 +222,58 @@ impl HostForwarded {
         (forwarded, identities)
     }
 
+    /// Lend the devices that came back to the ports they left: each to the
+    /// first port of its IDs whose device is gone. One no port awaits, or
+    /// one whose claim failed, is said so and dropped.
+    pub(super) fn reattach(&mut self, returned: Vec<Returned>, devices: &parallel::Board) {
+        for back in returned {
+            let (vendor, product) = back.ids;
+            let lender = match back.claimed {
+                Ok(lender) => lender,
+                Err(error) => {
+                    output::arguments(format_args!(
+                        "USB FORWARD {vendor:04x}:{product:04x} {} {} came back but was not \
+                         lent again: {error:?}\n",
+                        back.location, back.name
+                    ));
+                    continue;
+                }
+            };
+            let Some(index) = self
+                .lent
+                .iter()
+                .position(|lent| lent.ids == back.ids && lent.lender.gone())
+            else {
+                output::arguments(format_args!(
+                    "USB FORWARD {vendor:04x}:{product:04x} {} {} came back but no guest port \
+                     awaits it\n",
+                    back.location, back.name
+                ));
+                // SAFETY: as in `Drop`: its controller's pages are mapped.
+                let _root = unsafe { RestoreRoot::enter(self.root) };
+                drop(lender);
+                continue;
+            };
+            let lent = &mut self.lent[index];
+            let old = core::mem::replace(&mut lent.lender, lender);
+            {
+                // SAFETY: as in `Drop`.
+                let _root = unsafe { RestoreRoot::enter(self.root) };
+                drop(old);
+            }
+            lent.pending = None;
+            lent.location = back.location.clone();
+            lent.reported = Counters::default();
+            stela_drivers::usb::forwarding::returned(vendor, product);
+            devices.serve(|devices| devices.forwarded_reattach(index));
+            output::arguments(format_args!(
+                "USB FORWARD {vendor:04x}:{product:04x} {} {} came back: lent again to the \
+                 guest's same port, which connects anew\n",
+                back.location, back.name
+            ));
+        }
+    }
+
     /// One turn: what the guest asked of each device runs on it, and the
     /// answers go back to the guest.
     pub(super) fn serve(&mut self, devices: &parallel::Board) {
@@ -208,6 +297,20 @@ impl HostForwarded {
             .collect();
         drop(root);
         for (index, answers) in answered.into_iter().enumerate() {
+            // A device that left the bus is awaited back, for its port.
+            if answers
+                .iter()
+                .any(|answer| matches!(answer, stela_drivers::usb::forwarding::lend::Answer::Gone))
+            {
+                let lent = &self.lent[index];
+                let (vendor, product) = lent.ids;
+                stela_drivers::usb::forwarding::await_return(vendor, product);
+                output::arguments(format_args!(
+                    "USB FORWARD {vendor:04x}:{product:04x} {} left the bus: its guest port \
+                     disconnects; plugged in again, it is lent again there\n",
+                    lent.location
+                ));
+            }
             if !answers.is_empty() {
                 devices.serve(|devices| devices.forwarded_deliver(index, answers));
             }

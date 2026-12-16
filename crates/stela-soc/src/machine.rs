@@ -535,6 +535,14 @@ impl hub::Ports for Attachments {
             + usize::from(self.audio.is_some())
             + self.forwarded.len()
     }
+    /// A device lent whole is cabled while the host's device is on the
+    /// bus ([`Forwarded::attached`]); every other function always is.
+    fn attached(&self, port: usize) -> bool {
+        let first_forwarded = self.count() - self.forwarded.len();
+        port.checked_sub(first_forwarded)
+            .and_then(|n| self.forwarded.get(n))
+            .is_none_or(Forwarded::attached)
+    }
     fn speed(&self, port: usize) -> Speed {
         // A device lent whole signals at its own speed.
         let first_forwarded = self.count() - self.forwarded.len();

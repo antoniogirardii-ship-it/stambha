@@ -256,6 +256,25 @@ impl Forwarded {
         &self.identity
     }
 
+    /// Whether the host's device is on its port: its cable, as the hub
+    /// sees it. A device that left the bus disconnects the port, so macOS
+    /// lets it go; lent again ([`Self::reattach`]) it connects anew and
+    /// macOS enumerates it as a device plugged in.
+    pub fn attached(&self) -> bool {
+        !self.gone
+    }
+
+    /// The host's device came back, the same one, lent again: the port
+    /// connects, and the function starts as at its first connection.
+    pub fn reattach(&mut self) {
+        self.gone = false;
+        self.asks.clear();
+        self.stage = Stage::Idle;
+        self.configured = 0;
+        self.settings.clear();
+        self.new_epoch();
+    }
+
     pub fn speed(&self) -> Speed {
         self.identity.speed
     }
