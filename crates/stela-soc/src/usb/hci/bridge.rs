@@ -75,6 +75,7 @@ use alloc::{collections::VecDeque, vec, vec::Vec};
 use core::fmt;
 
 pub mod acl;
+pub mod att;
 pub mod autoconnect;
 pub mod extended;
 pub mod l2cap;
@@ -339,6 +340,8 @@ pub struct Bridge {
     acl: acl::Acl,
     /// The connections' AVDTP signalling channels, for the log.
     signals: l2cap::Signals,
+    /// The LE connections' attribute protocol, for the log.
+    att: att::Att,
     /// The pairing log until taken, and the lines it had this boot.
     notes: Vec<Note>,
     noted: usize,
@@ -510,6 +513,7 @@ impl Bridge {
             scan: scan::Scan::default(),
             acl: acl::Acl::default(),
             signals: l2cap::Signals::default(),
+            att: att::Att::default(),
             notes: Vec::new(),
             noted: 0,
             own: VecDeque::new(),
@@ -565,6 +569,7 @@ impl Bridge {
         self.running.clear();
         self.acl.forget();
         self.signals.forget();
+        self.att.forget();
         self.credits = 1;
         self.resync = true;
     }
@@ -579,6 +584,7 @@ impl Bridge {
                 acl::Taken::Queued(sent) => {
                     self.note(notes::smp(true, packet));
                     self.note_signals(true, packet);
+                    self.note_att(true, packet);
                     self.note_data();
                     return (chip_acl(sent).collect(), false);
                 }
@@ -603,7 +609,16 @@ impl Bridge {
         }
         self.note(notes::smp(false, packet));
         self.note_signals(false, packet);
+        self.note_att(false, packet);
         true
+    }
+
+    /// Logs the attribute protocol of an LE connection's ACL `packet`
+    /// ([`att`]).
+    fn note_att(&mut self, from_guest: bool, packet: &[u8]) {
+        for note in self.att.packet(from_guest, packet) {
+            self.note(Some(note));
+        }
     }
 
     /// Logs the L2CAP signalling and AVDTP signals of a connection's ACL
@@ -974,6 +989,7 @@ impl Bridge {
         }
         self.acl.forget();
         self.signals.forget();
+        self.att.forget();
         steps.extend(self.next(now));
         steps
     }
@@ -1180,6 +1196,7 @@ impl Bridge {
             }
             [DISCONNECTION_COMPLETE, 4, 0, low, high, _] => {
                 self.signals.closed(handle(low, high));
+                self.att.closed(handle(low, high));
                 return self.acl.close(handle(low, high));
             }
             // LE (Enhanced) Connection Complete: the guest initiated it, so
@@ -1196,6 +1213,7 @@ impl Bridge {
                 self.shadow_only(LE_CREATE_CONNECTION_CANCEL, &[], now);
                 if status == 0 {
                     self.acl.open(handle(low, high), acl::Transport::Le);
+                    self.att.opened_le(handle(low, high));
                     self.came_up = true;
                 }
             }
@@ -1238,6 +1256,7 @@ impl Bridge {
                 self.scan.reset();
                 self.acl.reset();
                 self.signals.forget();
+                self.att.forget();
                 self.started = true;
             }
             _ => {}
