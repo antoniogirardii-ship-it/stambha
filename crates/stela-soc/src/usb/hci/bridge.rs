@@ -75,6 +75,7 @@ use alloc::{collections::VecDeque, vec, vec::Vec};
 use core::fmt;
 
 pub mod acl;
+pub mod extended;
 pub mod l2cap;
 pub mod link;
 pub mod notes;
@@ -343,6 +344,9 @@ pub struct Bridge {
     /// The bridge's own commands waiting for their turn, which come before
     /// the guest's: a refused peer waits on the Connection Accept Timeout.
     own: VecDeque<ChipCommand>,
+    /// LE Extended Create Connection, sent on as LE Create Connection
+    /// ([`extended`]).
+    extended: extended::Extended,
     /// Peers whose voice link the bridge refused, until the link's end,
     /// which the guest never sees, came.
     refused_voice: VecDeque<[u8; 6]>,
@@ -506,6 +510,7 @@ impl Bridge {
             notes: Vec::new(),
             noted: 0,
             own: VecDeque::new(),
+            extended: extended::Extended::default(),
             refused_voice: VecDeque::new(),
             data_noted: DATA_NOTED,
             counters: Counters::default(),
@@ -669,6 +674,11 @@ impl Bridge {
     /// One command of the guest, header included, whose length its header
     /// already matches.
     pub fn command(&mut self, packet: &[u8], now: u64) -> Vec<Step> {
+        let steps = self.command_steps(packet, now);
+        self.as_sent(steps)
+    }
+
+    fn command_steps(&mut self, packet: &[u8], now: u64) -> Vec<Step> {
         if self.pending.is_some() {
             self.backlog.push_back(packet.to_vec());
             return Vec::new();
@@ -677,6 +687,15 @@ impl Bridge {
     }
 
     fn start(&mut self, packet: &[u8], now: u64) -> Vec<Step> {
+        let translated;
+        let packet = match self.extended.command(packet) {
+            extended::Command::Pass => packet,
+            extended::Command::Translated(legacy) => {
+                translated = legacy;
+                &translated[..]
+            }
+            extended::Command::Refused(event) => return guest(alloc::vec![event]),
+        };
         if opcode(packet) == WRITE_BD_ADDR && packet.len() == 3 + 6 {
             self.written = packet[3..].try_into().ok();
         }
@@ -962,6 +981,11 @@ impl Bridge {
     /// controller the model now is, never sees it; every other event
     /// reaches the guest as it is.
     pub fn chip_event(&mut self, event: &[u8], now: u64) -> Vec<Step> {
+        let steps = self.chip_event_steps(event, now);
+        self.as_sent(steps)
+    }
+
+    fn chip_event_steps(&mut self, event: &[u8], now: u64) -> Vec<Step> {
         if self.fallen.is_some() || event.first() == Some(&VENDOR_EVENT) {
             self.counters.dropped += 1;
             return Vec::new();
@@ -1249,6 +1273,11 @@ impl Bridge {
     /// falls back, and the shadow's procedures that ended give their events
     /// once it has.
     pub fn advance(&mut self, now: u64) -> Vec<Step> {
+        let steps = self.advance_steps(now);
+        self.as_sent(steps)
+    }
+
+    fn advance_steps(&mut self, now: u64) -> Vec<Step> {
         let mut steps = Vec::new();
         if self.pending.as_ref().is_some_and(|p| p.deadline <= now) {
             steps = self.fall(Cause::Timeout, now);
@@ -1268,8 +1297,25 @@ impl Bridge {
         pending.into_iter().chain(shadow).min()
     }
 
+    /// The guest's events as the commands it sent would have had them
+    /// ([`extended`]).
+    fn as_sent(&mut self, steps: Vec<Step>) -> Vec<Step> {
+        steps
+            .into_iter()
+            .map(|step| match step {
+                Step::Guest(event) => Step::Guest(self.extended.event(event)),
+                other => other,
+            })
+            .collect()
+    }
+
     /// The host's controller failed: the bridge falls back.
     pub fn chip_failed(&mut self, now: u64) -> Vec<Step> {
+        let steps = self.chip_failed_steps(now);
+        self.as_sent(steps)
+    }
+
+    fn chip_failed_steps(&mut self, now: u64) -> Vec<Step> {
         if self.fallen.is_some() {
             return Vec::new();
         }

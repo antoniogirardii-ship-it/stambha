@@ -409,7 +409,11 @@ fn bluetoothds_start_up_through_the_bridge_answers_as_the_model_does() {
                 // LE encryption.
                 0x1002 => {
                     let lent = lent_mask();
-                    let expected: Vec<u8> = model.iter().zip(lent).map(|(m, l)| m | l).collect();
+                    let mut expected: Vec<u8> =
+                        model.iter().zip(lent).map(|(m, l)| m | l).collect();
+                    // LE Extended Create Connection, sent on as the legacy
+                    // command ([`super::extended`]).
+                    expected[37] |= 1 << 7;
                     assert_eq!(g.returns, expected);
                 }
                 // The model's features and those the bridge shows of the
@@ -484,7 +488,10 @@ fn the_merge_keeps_the_modules_capabilities_less_what_the_controller_lacks() {
             12 | 7 => 1 << 7,
             _ => 0,
         };
-        let shown = model[octet] | lent_mask()[octet];
+        let mut shown = model[octet] | lent_mask()[octet];
+        if octet == super::extended::SUPPORTED.0 {
+            shown |= 1 << super::extended::SUPPORTED.1;
+        }
         assert_eq!(bitmap[octet], shown & !lacking, "octet {octet}");
     }
     // Features: the model's, less what the controller lacks.
@@ -1372,4 +1379,49 @@ fn a_connections_l2cap_signalling_and_avdtp_signals_are_logged() {
     bridge.chip_event(&connected, 0);
     assert!(bridge.chip_acl(&[0x33, 0x20, 6, 0, 2, 0, 0x40, 0, 0x10, 0x01]));
     assert_eq!(bridge.take_notes().len(), 1, "the connection's line alone");
+}
+
+/// macOS 27 connects a paired mouse with LE Extended Create Connection,
+/// which the BCM20702 lacks: the controller gets LE Create Connection with
+/// the 1M parameters, and the guest the answers of the command it sent.
+#[test]
+fn the_extended_create_connection_reaches_a_core_4_controller_as_the_legacy_one() {
+    let mut chip = Chip::new();
+    let mut bridge = Bridge::new(ADDRESS);
+    // bluetoothd's LE event mask, the Enhanced Connection Complete on.
+    exchange(
+        &mut bridge,
+        &mut chip,
+        &packet(0x2001, &[0x7f, 0xfa, 0x86, 0x3f, 0xff, 0xfb, 0x8f, 0x80]),
+    );
+    let mut p = vec![0x01, 0x00, 0x01, 0x82, 0xaa, 0xbb, 0x60, 0xea, 0xec, 0x03];
+    p.extend_from_slice(&[
+        0xe0, 0x01, 0x30, 0x00, 6, 0, 12, 0, 0, 0, 0x24, 0, 2, 0, 12, 0,
+    ]);
+    p.extend_from_slice(&[0x99; 16]);
+    let events = exchange(&mut bridge, &mut chip, &packet(0x2043, &p));
+    let sent = chip.received.last().expect("the controller got a command");
+    assert_eq!(sent[..3], [0x0d, 0x20, 25]);
+    assert_eq!(sent[3..7], [0xe0, 0x01, 0x30, 0x00]);
+    assert_eq!(
+        sent[7..16],
+        [0x01, 0x01, 0x82, 0xaa, 0xbb, 0x60, 0xea, 0xec, 0x00]
+    );
+    // The controller's Command Status reaches the guest as the extended
+    // command's.
+    assert_eq!(events, [vec![0x0f, 4, 0, 1, 0x43, 0x20]]);
+    // Its LE Connection Complete, as the Enhanced one.
+    let mut complete = vec![
+        0x3e, 19, 0x01, 0, 0x40, 0x00, 0, 1, 0x82, 0xaa, 0xbb, 0x60, 0xea, 0xec,
+    ];
+    complete.extend_from_slice(&[9, 0, 0, 0, 0x24, 0, 0]);
+    let enhanced = bridge
+        .chip_event(&complete, 0)
+        .into_iter()
+        .find_map(|s| match s {
+            Step::Guest(e) if e[0] == 0x3e => Some(e),
+            _ => None,
+        })
+        .expect("the connection reaches the guest");
+    assert_eq!(enhanced[..6], [0x3e, 31, 0x0a, 0, 0x40, 0x00]);
 }
