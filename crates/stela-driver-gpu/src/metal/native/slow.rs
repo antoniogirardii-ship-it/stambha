@@ -64,7 +64,7 @@ impl Slow {
                 self.top.push((ns, label));
             }
         }
-        self.top.sort_by(|a, b| b.0.cmp(&a.0));
+        self.top.sort_by_key(|kept| core::cmp::Reverse(kept.0));
         self.top.truncate(TOP);
     }
 

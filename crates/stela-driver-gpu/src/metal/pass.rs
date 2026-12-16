@@ -533,12 +533,29 @@ pub fn render_pass<T: Copy + Eq>(
                 || capabilities.framebuffer_reads,
             "rendering to 3D textures of this pixel format",
         )?;
-        let clear = match pixel_format::raw_clear(format, attachment.clear) {
+        // An Apple GPU begins a color attachment Metal does not load from
+        // zero, its tile memory's, whatever the texture held (measured on
+        // an M4: new, memoryless, or reused after a magenta pass, each reads
+        // all zero bits). Core Animation draws rounded corners over such an
+        // attachment and leaves the rest of it as it began; Vulkan keeps
+        // the memory's old contents, which showed as garbage outside the
+        // corners. The pass clears it to zero instead, which "don't care"
+        // allows.
+        let dont_care = attachment.load_action == LoadAction::DontCare;
+        let wanted = if dont_care {
+            [0.0; 4]
+        } else {
+            attachment.clear
+        };
+        let clear = match pixel_format::raw_clear(format, wanted) {
             Some(bits) if averaged => ClearValue::Uint([bits, 0, 0, 0]),
-            _ => clear_color(format.describe(), numeric, attachment.clear),
+            _ => clear_color(format.describe(), numeric, wanted),
         };
         let mut planned = pass.attachment(attachment, ImageAspects::COLOR, mode, clear)?;
         planned.averaged = averaged;
+        if dont_care {
+            planned.load_op = AttachmentLoadOp::Clear;
+        }
         color.push(Some(planned));
     }
 

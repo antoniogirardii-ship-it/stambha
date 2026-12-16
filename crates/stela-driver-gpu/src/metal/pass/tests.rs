@@ -439,3 +439,39 @@ fn tiles_take_apple_sizes() {
         48
     );
 }
+
+#[test]
+fn color_attachments_metal_does_not_load_begin_from_zero() {
+    // An Apple GPU begins them from its tile memory's zeros (measured on
+    // an M4), whatever the texture held and whatever clear color was set.
+    let color = texture(TextureType::D2, PixelFormat::Rgba16Float, 1);
+    let mut memoryless = texture(TextureType::D2, PixelFormat::Bgra8Unorm, 1);
+    memoryless.options.storage_mode = StorageMode::Memoryless;
+    let depth = texture(TextureType::D2, PixelFormat::Depth32Float, 1);
+    let mut descriptor = pass();
+    descriptor.color_attachments[0] = Some(AttachmentDescriptor {
+        load_action: LoadAction::DontCare,
+        ..attachment(target(1, &color), StoreAction::Store, [0.3, 0.6, 0.9, 0.5])
+    });
+    descriptor.color_attachments[1] = Some(AttachmentDescriptor {
+        load_action: LoadAction::DontCare,
+        ..attachment(target(2, &memoryless), StoreAction::DontCare, [1.0; 4])
+    });
+    descriptor.color_attachments[2] = Some(AttachmentDescriptor {
+        load_action: LoadAction::Load,
+        ..attachment(target(3, &color), StoreAction::Store, [1.0; 4])
+    });
+    descriptor.depth_attachment = Some(AttachmentDescriptor {
+        load_action: LoadAction::DontCare,
+        ..attachment(target(4, &depth), StoreAction::DontCare, 1.0)
+    });
+    let plan = render_pass(&capabilities(), &descriptor).unwrap();
+    for index in [0, 1] {
+        let color = plan.color[index].unwrap();
+        assert_eq!(color.load_op, AttachmentLoadOp::Clear);
+        assert_eq!(color.clear, ClearValue::Float([0.0; 4]));
+    }
+    assert_eq!(plan.color[2].unwrap().load_op, AttachmentLoadOp::Load);
+    // Depth was not measured: it keeps Metal's action.
+    assert_eq!(plan.depth.unwrap().load_op, AttachmentLoadOp::DontCare);
+}
