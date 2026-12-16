@@ -409,14 +409,11 @@ static IOSurfaceRef surface_of(id object, BOOL *buffer)
 		};
 		stela_stream_entry(&_stream, StelaCommandBufferCodeSurfaceUse, &use, sizeof(use), NULL, 0);
 		[_retained addObject:texture];
-		/* Held as a named surface is (`holdSurface:`): the service refreshes
-		 * this texture's device copy from the surface when the command
-		 * buffer runs, so a decoder that reused the surface first would have
-		 * its half-written next frame copied, its unwritten rows zero, green
-		 * in YCbCr. A lock screen's aerial video, sampled through Core
-		 * Animation's argument buffers rather than named, showed exactly
-		 * that while only named surfaces were held. */
-		[self holdSurface:surface];
+		/* Held above, before its seed was read (`holdSurface:identity:`):
+		 * 0.6.6 held it here, after the report, so that a decoder reusing
+		 * the surface could not have its half-written next frame copied
+		 * (green rows in a lock screen's aerial video); the hold before the
+		 * seed covers that too. */
 		[self noteSeed:seed of:texture];
 	}
 	os_unfair_lock_unlock(&_referencesLock);
