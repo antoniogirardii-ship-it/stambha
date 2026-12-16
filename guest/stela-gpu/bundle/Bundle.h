@@ -122,8 +122,8 @@ void stela_depth_stencil_record(id descriptor, StelaDepthStencilRecord *record);
 - (void)noteIndirect:(StelaGPUIndirectCommandBuffer *)buffer;
 - (void)forgetIndirect:(StelaGPUIndirectCommandBuffer *)buffer;
 - (void)flushIndirect;
-/* Textures the service keeps in device memory (`TextureResponse.copied`),
- * held weakly: every commit reports those whose surface's seed changed. */
+/* Copied IOSurface textures whose resource IDs were handed out for indirect
+ * sampling. Kept weakly so commits can report changed seeds. */
 - (void)noteCopied:(StelaGPUTexture *)texture;
 /* The live ones, or nil when there are none. */
 - (NSArray *)copiedTextures;
@@ -252,7 +252,9 @@ void stela_depth_stencil_record(id descriptor, StelaDepthStencilRecord *record);
 	/* The service keeps it in device memory (`TextureResponse.copied`), which
 	 * it refreshes from the surface when a commit reports a new seed. */
 	BOOL _copied;
-	/* The surface's seed a commit the service accepted last reported, with
+	/* Its resource ID or a view's has been used for indirect sampling. */
+	_Atomic(bool) _reportsSeeds;
+	/* The surface's seed last reported by a completed command buffer, with
 	 * STELA_SEED_KNOWN; 0 before any. */
 	_Atomic(uint64_t) _reportedSeed;
 }
@@ -262,6 +264,8 @@ void stela_depth_stencil_record(id descriptor, StelaDepthStencilRecord *record);
 - (instancetype)initWithDevice:(StelaGPUDevice *)device
 		      response:(const StelaTextureResponse *)response
 		    descriptor:(id)descriptor;
+- (MTLResourceID)gpuResourceID;
+- (StelaGPUTexture *)copiedRoot;
 @end
 
 @interface StelaGPUSampler : StelaGPUObject <MTLSamplerState> {
@@ -633,9 +637,8 @@ id stela_empty_logs(void);
 	StelaGPUQueue *_queue;
 	StelaStream _stream;
 	NSMutableArray *_retained;
-	/* The textures kept in device memory its commit reports, each with the
-	 * seed reported, as texture then seed: noted once the service accepts it. */
-	NSMutableArray *_seeds;
+	/* The seeds its commit reports, keyed by texture, until completion. */
+	NSMapTable *_seeds;
 	StelaGPULogState *_logState;
 	uint64_t _serial;
 	_Atomic(bool) _committed;

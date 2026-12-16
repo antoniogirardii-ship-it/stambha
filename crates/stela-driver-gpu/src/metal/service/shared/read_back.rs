@@ -191,7 +191,7 @@ impl<B: Backend, C: Compiler + 'static> SharedService<B, C> {
 
     /// Whether `read_back`'s copy completed ([`Self::serial_done`]).
     fn read_back_done(&self, epoch: u64, read_back: &ReadBack) -> Option<bool> {
-        self.serial_done(epoch, read_back.serial())
+        self.serial_done(epoch, read_back.serial(), |_| Ok(())).ok()
     }
 
     /// Keeps the call of `key` waiting in `state`: past [`WAITING`] calls

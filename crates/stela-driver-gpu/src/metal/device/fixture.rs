@@ -160,6 +160,7 @@ pub(crate) struct MockBackend {
     /// The next submission is refused with this failure while the device
     /// is kept: its signals are still made, as NVK's refusal makes them.
     pub(crate) refuse_next: Option<Error>,
+    pub(crate) background_refusals: bool,
     /// The next submission fails outright, like ANV's execbuf OOM: none of
     /// its signals are made and Stela must settle the command buffer.
     pub(crate) submit_error: Option<Error>,
@@ -788,6 +789,10 @@ impl Backend for MockBackend {
         }
         Ok(())
     }
+    fn can_refuse_in_background(&self) -> bool {
+        self.background_refusals
+    }
+
     fn submit_failure(&mut self, semaphore: Semaphore, value: u64) -> Option<Error> {
         let index = self
             .refused

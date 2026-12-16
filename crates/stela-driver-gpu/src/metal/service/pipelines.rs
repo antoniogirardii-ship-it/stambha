@@ -79,6 +79,16 @@ impl<B: Backend, C: Compiler> Service<B, C> {
         };
         self.noted = Some(self.describe_render_pipeline(&pipeline));
         let made = self.device.new_render_pipeline(&pipeline);
+        if let Ok(id) = &made {
+            use core::fmt::Write;
+            if let Some(noted) = self.noted.as_mut() {
+                let _ = write!(noted, " id={}", id.0);
+            }
+            if let Some(noted) = &self.noted {
+                self.pipeline_descriptions
+                    .insert(u64::from(id.0), noted.clone());
+            }
+        }
         if matches!(made, Err(crate::metal::error::Error::Invalid(reason)) if reason == pipeline::UNLINKED_VARYING)
         {
             self.note_unlinked_varyings(&pipeline);
@@ -165,12 +175,71 @@ impl<B: Backend, C: Compiler> Service<B, C> {
             }
             text.push_str(" ]");
         }
-        describe_targets(&mut text, &pipeline.targets);
-        if let Some(interface) = pipeline
+        // What each color attachment holds and how the pipeline writes it:
+        // a wrong blend shows as a rounded control's corners clearing the
+        // backdrop, so the log names the factors beside the formats.
+        let extended = pipeline::extended_range_attachments(&pipeline.targets);
+        let fragment_interface = pipeline
             .fragment_function
-            .and_then(|id| self.device.function_interface(id).ok())
-        {
-            describe_fragment(&mut text, interface);
+            .and_then(|id| self.device.function_interface(id).ok());
+        let storage = fragment_interface.and_then(|fragment| {
+            pipeline::storage_attachments(self.device.capabilities(), fragment, &pipeline.targets)
+                .ok()
+        });
+        let mut any = false;
+        for (index, attachment) in pipeline.targets.color_attachments.iter().enumerate() {
+            let Some(format) = attachment.pixel_format else {
+                continue;
+            };
+            if !any {
+                text.push_str(" targets=[");
+                any = true;
+            }
+            let kind = extended >> (3 * index) & 7;
+            let _ = write!(text, " {index}:{format:?} blend=");
+            if attachment.blending_enabled {
+                let _ = write!(
+                    text,
+                    "({:?},{:?},{:?};{:?},{:?},{:?})",
+                    attachment.source_rgb_blend_factor,
+                    attachment.destination_rgb_blend_factor,
+                    attachment.rgb_blend_operation,
+                    attachment.source_alpha_blend_factor,
+                    attachment.destination_alpha_blend_factor,
+                    attachment.alpha_blend_operation
+                );
+            } else {
+                text.push_str("off");
+            }
+            let _ = write!(
+                text,
+                " mask=0x{:x} ext={kind} storage={}",
+                attachment.write_mask.bits(),
+                storage.is_some_and(|storage| storage[index].is_some()) as u8
+            );
+        }
+        if any {
+            let (reads, stored, discards) = fragment_interface.map_or((0, 0, 0), |fragment| {
+                let stored = storage.map_or(0, |storage| {
+                    storage
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, attachment)| attachment.is_some())
+                        .fold(0, |mask, (index, _)| mask | 1 << index)
+                });
+                (
+                    fragment.attachment_reads,
+                    stored,
+                    u32::from(fragment.discards),
+                )
+            });
+            let _ = write!(
+                text,
+                " alpha_to_coverage={} alpha_to_one={} reads=0x{reads:x} \
+                 storage=0x{stored:x} discards={discards} ]",
+                pipeline.targets.alpha_to_coverage_enabled as u8,
+                pipeline.targets.alpha_to_one_enabled as u8
+            );
         }
         text
     }
@@ -643,82 +712,4 @@ fn stage_input(request: &NewComputePipelineRequest) -> Result<StageInputDescript
     })
 }
 
-/// The pipeline's attachments and blending for its log line: angles left
-/// black, glyphs missing and icons striped all show in how a pass blends.
-/// `colors=[0:BGRA8Unorm blend(One,OneMinusSourceAlpha,Add|One,
-/// OneMinusSourceAlpha,Add) mask=…]`, then depth, stencil and samples.
-fn describe_targets(text: &mut String, targets: &crate::metal::pipeline::RenderTargets) {
-    use core::fmt::Write;
-    text.push_str(" colors=[");
-    for (index, color) in targets.color_attachments.iter().enumerate() {
-        let Some(format) = color.pixel_format else {
-            continue;
-        };
-        let _ = write!(text, " {index}:{format:?}");
-        if color.blending_enabled {
-            let _ = write!(
-                text,
-                " blend({:?},{:?},{:?}|{:?},{:?},{:?})",
-                color.source_rgb_blend_factor,
-                color.destination_rgb_blend_factor,
-                color.rgb_blend_operation,
-                color.source_alpha_blend_factor,
-                color.destination_alpha_blend_factor,
-                color.alpha_blend_operation
-            );
-        }
-        if color.write_mask.bits() & 0xf != 0xf {
-            let _ = write!(text, " mask={:?}", color.write_mask);
-        }
-    }
-    text.push_str(" ]");
-    if let Some(format) = targets.depth_attachment_pixel_format {
-        let _ = write!(text, " depth={format:?}");
-    }
-    if let Some(format) = targets.stencil_attachment_pixel_format {
-        let _ = write!(text, " stencil={format:?}");
-    }
-    if targets.raster_sample_count > 1 {
-        let _ = write!(text, " samples={}", targets.raster_sample_count);
-    }
-    if targets.alpha_to_coverage_enabled {
-        text.push_str(" alpha_to_coverage");
-    }
-    if targets.alpha_to_one_enabled {
-        text.push_str(" alpha_to_one");
-    }
-    if !targets.rasterization_enabled {
-        text.push_str(" no_rasterization");
-    }
-}
 
-/// What the fragment function does beyond writing colors: the attachments
-/// it reads back (framebuffer fetch), which Stambha runs as storage images
-/// under fragment interlock, and the features it uses.
-fn describe_fragment(text: &mut String, interface: &crate::metal::shader::Interface) {
-    use core::fmt::Write;
-    if interface.attachment_reads != 0 {
-        let _ = write!(text, " reads_attachments={:#x}", interface.attachment_reads);
-    }
-    if interface.storage_attachments != 0 {
-        let _ = write!(
-            text,
-            " storage_attachments={:#x}",
-            interface.storage_attachments
-        );
-    }
-    use crate::metal::capabilities::ShaderFeatures as F;
-    let notable = interface.features
-        & (F::RASTER_ORDER_GROUPS
-            | F::IMAGEBLOCKS
-            | F::QUADGROUP
-            | F::SIMDGROUP
-            | F::QUERY_LOD
-            | F::BARYCENTRICS
-            | F::PULL_MODEL_INTERPOLATION
-            | F::TEXTURE_READ_WRITE
-            | F::DEPTH_COMPARE_SAMPLE);
-    if !notable.is_empty() {
-        let _ = write!(text, " features={notable:?}");
-    }
-}

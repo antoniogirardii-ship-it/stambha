@@ -367,11 +367,12 @@ static void report_open(io_service_t accelerator, NSString *step)
 	os_unfair_lock_unlock(&_lock);
 	for (NSUInteger i = 0; i < done.count; i++) {
 		StelaGPUCommandBuffer *buffer = [done objectAtIndex:i];
-		/* The service names the oldest completed buffer whose submission
-		 * the driver refused: it and later ones answer whether theirs was. */
+		/* Poll names the oldest refusal in its snapshot. Completions past
+		 * that snapshot can be newer, so check them individually. */
 		StelaFailure refusal;
 		bool refused = false;
-		if (!lost && reached.refused != 0 && buffer->_serial >= reached.refused) {
+		if (!lost && (buffer->_serial > reached.value ||
+			      (reached.refused != 0 && buffer->_serial >= reached.refused))) {
 			StelaValue serial = {.value = buffer->_serial};
 			refused = STELA_CALL(&_gate, CommandFailure, &serial, &nothing, &refusal) !=
 				  StelaStatusOk;

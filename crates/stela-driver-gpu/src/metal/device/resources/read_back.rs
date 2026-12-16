@@ -149,7 +149,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             .and_then(|()| commands.read_back(image, staging.buffer, copy))
             .and_then(|()| commands.end_encoding(&mut self.resolver()));
         let committed = match recorded {
-            Ok(()) => self.commit_on(key, READ_BACK_QUEUE, commands),
+            Ok(()) => self.commit_answering_refusal(key, READ_BACK_QUEUE, commands),
             Err(error) => {
                 self.discard(commands);
                 Err(error)
