@@ -659,6 +659,15 @@ fn strict_gpu_families_round_trip_and_are_off_unless_written() {
 }
 
 #[test]
+fn tier2_shared_settle_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.tier2_shared_settle);
+    let shared = round_trip(&format!("--system --tier2 on {TIER2_SHARED_SETTLE}"));
+    assert!(shared.tier2_shared_settle);
+    assert!(shared.to_string().contains(TIER2_SHARED_SETTLE));
+}
+
+#[test]
 fn nvme_apst_off_round_trips_and_is_off_unless_written() {
     let plain = round_trip("--system");
     assert!(!plain.nvme_apst_off);
