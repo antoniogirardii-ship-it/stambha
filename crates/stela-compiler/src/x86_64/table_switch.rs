@@ -91,6 +91,33 @@ impl Default for Sets {
 /// The entries a [`Table`] holds, within the host's root-set capacity.
 pub const ENTRIES: usize = 16;
 
+/// The entries a native switch keeps before PR #117, and with
+/// `--ttbr0-sixteen` off.
+pub const EIGHT: usize = 8;
+
+/// Whether native switches keep all [`ENTRIES`] values (`--ttbr0-sixteen`,
+/// PR #117) or the first [`EIGHT`], as before it. The table holds sixteen
+/// slots either way; off, the engine fills eight and the thunk compares
+/// eight, unrolled, as it did. A thunk made in the other mode stays
+/// correct: one that compares sixteen finds no slot past eight held, and
+/// one that compares eight sends a value it does not find to the engine.
+static SIXTEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Keep sixteen TTBR0 values (PR #117), or eight.
+pub fn set_sixteen(on: bool) {
+    SIXTEEN.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether native switches keep sixteen values.
+pub fn sixteen() -> bool {
+    SIXTEEN.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The entries the engine fills and a new thunk compares.
+pub fn active_entries() -> usize {
+    if sixteen() { ENTRIES } else { EIGHT }
+}
+
 /// One TTBR0 value a native switch may write.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -174,14 +201,19 @@ impl Table {
 
     /// Hold `entry` from now on, in place of one for the same value or the
     /// next in turn.
-    pub fn keep(&mut self, mut entry: Entry) {
+    pub fn keep(&mut self, entry: Entry) {
+        self.keep_in(entry, active_entries());
+    }
+
+    /// [`Self::keep`] over the first `limit` slots.
+    pub fn keep_in(&mut self, mut entry: Entry, limit: usize) {
         entry.generation = self.generation;
         let index = self
             .entries
             .iter()
             .position(|held| held.value == entry.value && held.generation == self.generation)
             .unwrap_or_else(|| {
-                let index = self.next as usize % ENTRIES;
+                let index = self.next as usize % limit.clamp(1, ENTRIES);
                 self.next = self.next.wrapping_add(1);
                 index
             });
@@ -242,6 +274,19 @@ pub fn switch_thunk(
     written: Written,
     places: &Places,
 ) -> Thunk {
+    switch_thunk_in(pc, rt, cell, written, places, sixteen())
+}
+
+/// [`switch_thunk`] comparing sixteen entries in a loop (PR #117) or eight
+/// unrolled (before it), whatever `--ttbr0-sixteen` says.
+pub fn switch_thunk_in(
+    pc: GuestAddress,
+    rt: u8,
+    cell: Place,
+    written: Written,
+    places: &Places,
+    sixteen: bool,
+) -> Thunk {
     use Gpr::{R8, R9, Rax, Rcx, Rdx};
     use Size::{Byte, Dword, Qword};
     let mut code = Vec::with_capacity(768);
@@ -261,20 +306,46 @@ pub fn switch_thunk(
     asm.place(Rdx, places.table);
     asm.mov_load(Qword, R9, table(offset_of!(Table, generation)));
     let entries = offset_of!(Table, entries);
-    asm.lea(Qword, R8, table(entries));
-    asm.lea(Qword, Rcx, table(entries + size_of::<[Entry; ENTRIES]>()));
-    let search = asm.len();
-    asm.alu_load(Alu::Cmp, Qword, Rax, entry(offset_of!(Entry, value)));
-    let other = asm.jcc8(Cond::Ne);
-    asm.alu_load(Alu::Cmp, Qword, R9, entry(offset_of!(Entry, generation)));
-    let hit = asm.jcc8(Cond::E);
-    asm.bind(other);
-    asm.lea(Qword, R8, entry(size_of::<Entry>()));
-    asm.alu(Alu::Cmp, Qword, R8, Rcx);
-    let more = asm.jcc8(Cond::Ne);
-    asm.bind_back(more, search);
-    misses.push(asm.jmp());
-    asm.bind(hit);
+    if sixteen {
+        // PR #117: a loop over all sixteen entries.
+        asm.lea(Qword, R8, table(entries));
+        asm.lea(Qword, Rcx, table(entries + size_of::<[Entry; ENTRIES]>()));
+        let search = asm.len();
+        asm.alu_load(Alu::Cmp, Qword, Rax, entry(offset_of!(Entry, value)));
+        let other = asm.jcc8(Cond::Ne);
+        asm.alu_load(Alu::Cmp, Qword, R9, entry(offset_of!(Entry, generation)));
+        let hit = asm.jcc8(Cond::E);
+        asm.bind(other);
+        asm.lea(Qword, R8, entry(size_of::<Entry>()));
+        asm.alu(Alu::Cmp, Qword, R8, Rcx);
+        let more = asm.jcc8(Cond::Ne);
+        asm.bind_back(more, search);
+        misses.push(asm.jmp());
+        asm.bind(hit);
+    } else {
+        // As before PR #117: eight comparisons, unrolled.
+        let mut hits = Vec::new();
+        for index in 0..EIGHT {
+            let at = entries + index * size_of::<Entry>();
+            asm.alu_load(Alu::Cmp, Qword, Rax, table(at + offset_of!(Entry, value)));
+            let other = asm.jcc8(Cond::Ne);
+            asm.alu_load(
+                Alu::Cmp,
+                Qword,
+                R9,
+                table(at + offset_of!(Entry, generation)),
+            );
+            let old = asm.jcc8(Cond::Ne);
+            asm.lea(Qword, R8, table(at));
+            hits.push(asm.jmp());
+            asm.bind(other);
+            asm.bind(old);
+        }
+        misses.push(asm.jmp());
+        for hit in hits {
+            asm.bind(hit);
+        }
+    }
     // Made in this state: the upper half's context is the entry's.
     asm.place(Rcx, places.contexts);
     asm.mov_load(Qword, Rcx, Mem::base(Rcx, 8));

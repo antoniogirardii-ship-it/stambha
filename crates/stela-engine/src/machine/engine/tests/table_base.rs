@@ -96,6 +96,10 @@ const MSR_TCR: u32 = 0xd518_2049; // msr tcr_el1, x9
 /// [`opened`] at the upper half's `UPPER_PC`, the host keeping root sets
 /// where `sets` says so.
 fn switching(el: u8, first: u64, sets: bool) -> Machine<FakeHost, NoDevices> {
+    // These tests hold sixteen values (PR #117, `--ttbr0-sixteen`); the
+    // switch is only ever turned on here, so the engine's table and the
+    // thunks agree whatever test runs beside.
+    table_switch::set_sixteen(true);
     let mut machine = machine(&[MSR]);
     if sets {
         machine.host.sets = Some(FakeSets::new());

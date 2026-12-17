@@ -95,16 +95,19 @@ fn world(sets: bool) -> alloc::boxed::Box<World> {
         world.sets.generations[5] = 4;
         world.sets.stale[5 * 8 + 3] = 0;
     }
-    world.table.keep(Entry {
-        generation: 0,
-        value: NEW,
-        upper: UPPER,
-        lower: 0x55,
-        salt: 0x66,
-        translating: 0x200,
-        set: 5,
-        set_generation: 4,
-    });
+    world.table.keep_in(
+        Entry {
+            generation: 0,
+            value: NEW,
+            upper: UPPER,
+            lower: 0x55,
+            salt: 0x66,
+            translating: 0x200,
+            set: 5,
+            set_generation: 4,
+        },
+        ENTRIES,
+    );
     world
 }
 
@@ -150,12 +153,15 @@ fn thunk(sets: bool, world: &World) -> Thunk {
         keep: u64::MAX,
         set: 0,
     };
-    switch_thunk(
+    // The tests below hold sixteen entries (PR #117); the eight of
+    // `--ttbr0-sixteen` off have a test of their own.
+    switch_thunk_in(
         PC,
         RT,
         at(offset_of!(World, cell)),
         all,
         &places(sets, world),
+        true,
     )
 }
 
@@ -322,18 +328,24 @@ fn every_entry_slot_is_found() {
         let mut world = world(false);
         world.table = Table::default();
         for other in 0..index {
-            world.table.keep(Entry {
-                value: 0x9000 + other,
-                upper: UPPER,
-                ..Entry::default()
-            });
+            world.table.keep_in(
+                Entry {
+                    value: 0x9000 + other,
+                    upper: UPPER,
+                    ..Entry::default()
+                },
+                ENTRIES,
+            );
         }
-        world.table.keep(Entry {
-            value: 0xa000,
-            upper: UPPER,
-            lower: 0x99,
-            ..Entry::default()
-        });
+        world.table.keep_in(
+            Entry {
+                value: 0xa000,
+                upper: UPPER,
+                lower: 0x99,
+                ..Entry::default()
+            },
+            ENTRIES,
+        );
         assert_eq!(
             run(&thunk(false, &world), &mut world, 0xa000),
             NEXT,
@@ -341,6 +353,68 @@ fn every_entry_slot_is_found() {
         );
         assert_eq!(world.contexts[0], 0x99);
     }
+}
+
+/// `--ttbr0-sixteen` off: the thunk compares the first eight slots,
+/// unrolled as before PR #117, and the table fills only those, a ninth
+/// value replacing the oldest.
+#[test]
+fn with_sixteen_off_eight_slots_are_kept_and_found() {
+    let eight = |world: &World| {
+        let all = Written {
+            keep: u64::MAX,
+            set: 0,
+        };
+        switch_thunk_in(
+            PC,
+            RT,
+            at(offset_of!(World, cell)),
+            all,
+            &places(false, world),
+            false,
+        )
+    };
+    for index in 0..EIGHT as u64 {
+        let mut world = world(false);
+        world.table = Table::default();
+        for other in 0..index {
+            world.table.keep_in(
+                Entry {
+                    value: 0x9000 + other,
+                    upper: UPPER,
+                    ..Entry::default()
+                },
+                EIGHT,
+            );
+        }
+        world.table.keep_in(
+            Entry {
+                value: 0xa000,
+                upper: UPPER,
+                lower: 0x99,
+                ..Entry::default()
+            },
+            EIGHT,
+        );
+        assert_eq!(
+            run(&eight(&world), &mut world, 0xa000),
+            NEXT,
+            "slot {index}"
+        );
+        assert_eq!(world.contexts[0], 0x99);
+    }
+    let mut table = Table::default();
+    for value in 0..=EIGHT as u64 {
+        table.keep_in(
+            Entry {
+                value: 0x9000 + value,
+                ..Entry::default()
+            },
+            EIGHT,
+        );
+    }
+    assert_eq!(table.entries[0].value, 0x9000 + EIGHT as u64);
+    assert!(table.entries[EIGHT..].iter().all(|entry| entry.value == 0));
 }
 
 #[test]
@@ -372,10 +446,13 @@ fn switch_lookup_cost() {
         let mut world = world(true);
         let template = world.table.entries[0];
         for index in 1..ENTRIES {
-            world.table.keep(Entry {
-                value: 0x9000 + index as u64,
-                ..template
-            });
+            world.table.keep_in(
+                Entry {
+                    value: 0x9000 + index as u64,
+                    ..template
+                },
+                ENTRIES,
+            );
         }
         let thunk = thunk(true, &world);
         let mut state = GuestState::default();

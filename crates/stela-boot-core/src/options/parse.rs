@@ -122,6 +122,8 @@ impl ParseState<'_> {
             }
             TIER2_CHECK => options.tier2_check = true,
             TIER2_SHARED_SETTLE => options.tier2_shared_settle = true,
+            TIER2_SKIP_NO_REGION => options.tier2_skip_no_region = true,
+            TTBR0_SIXTEEN => options.ttbr0_sixteen = true,
             PACK_PRELOAD => {
                 let on = match value().ok_or(Error::PackPreload)? {
                     "on" => true,

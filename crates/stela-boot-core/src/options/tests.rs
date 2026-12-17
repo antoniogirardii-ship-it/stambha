@@ -668,6 +668,24 @@ fn tier2_shared_settle_round_trips_and_is_off_unless_written() {
 }
 
 #[test]
+fn tier2_skip_no_region_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.tier2_skip_no_region);
+    let skip = round_trip(&format!("--system --tier2 on {TIER2_SKIP_NO_REGION}"));
+    assert!(skip.tier2_skip_no_region);
+    assert!(skip.to_string().contains(TIER2_SKIP_NO_REGION));
+}
+
+#[test]
+fn ttbr0_sixteen_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.ttbr0_sixteen);
+    let sixteen = round_trip(&format!("--system {TTBR0_SIXTEEN}"));
+    assert!(sixteen.ttbr0_sixteen);
+    assert!(sixteen.to_string().contains(TTBR0_SIXTEEN));
+}
+
+#[test]
 fn nvme_apst_off_round_trips_and_is_off_unless_written() {
     let plain = round_trip("--system");
     assert!(!plain.nvme_apst_off);
