@@ -1,0 +1,73 @@
+// Prove della PR #102 di Stambha sulla GPU Apple: per ogni caso dei test
+// della PR, il risultato del Mac vero accanto a quello che la PR si aspetta.
+// Nessun dato personale: solo nome della GPU, versione di macOS e numeri.
+import Foundation
+import Metal
+
+struct Caso { let a: UInt64; let b: UInt64; let c: UInt64; let piatto: UInt64?; let graduale: UInt64? }
+
+let gruppi: [(String, String, [Caso])] = [
+//CASI//
+]
+
+func hex(_ v: UInt64) -> String { String(format: "0x%llX", v) }
+
+guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue() else {
+    print("nessuna GPU Metal")
+    exit(0)
+}
+print("# gpu: \(d.name)")
+print("# macos: \(ProcessInfo.processInfo.operatingSystemVersionString)")
+var ok = 0, diversi = 0, errori = 0
+var righe: [String] = []
+
+for modo in ["veloce", "preciso"] {
+    for (nome, sorgente, casi) in gruppi {
+        let o = MTLCompileOptions()
+        if #available(macOS 14.0, *) { o.languageVersion = .version3_1 }
+        if modo == "preciso" {
+            if #available(macOS 15.0, *) { o.mathMode = .safe } else { o.fastMathEnabled = false }
+        }
+        let pipeline: MTLComputePipelineState
+        do {
+            let lib = try d.makeLibrary(source: sorgente, options: o)
+            guard let f = lib.makeFunction(name: "k") else { throw NSError(domain: "k", code: 1) }
+            pipeline = try d.makeComputePipelineState(function: f)
+        } catch {
+            errori += casi.count
+            let e = "\(error)".replacingOccurrences(of: "\n", with: " | ")
+            righe.append("E \(modo) \(nome) \(e.prefix(300))")
+            continue
+        }
+        var ingresso: [UInt32] = []
+        for c in casi {
+            ingresso += [UInt32(truncatingIfNeeded: c.a), UInt32(truncatingIfNeeded: c.a >> 32),
+                         UInt32(truncatingIfNeeded: c.b), UInt32(truncatingIfNeeded: c.c)]
+        }
+        guard let bi = d.makeBuffer(bytes: ingresso, length: ingresso.count * 4),
+              let bo = d.makeBuffer(length: casi.count * 4),
+              let cb = q.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else {
+            righe.append("E \(modo) \(nome) buffer"); continue
+        }
+        enc.setComputePipelineState(pipeline)
+        enc.setBuffer(bi, offset: 0, index: 0)
+        enc.setBuffer(bo, offset: 0, index: 1)
+        enc.dispatchThreads(MTLSize(width: casi.count, height: 1, depth: 1),
+                            threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        let risultati = bo.contents().bindMemory(to: UInt32.self, capacity: casi.count)
+        for (i, c) in casi.enumerated() {
+            let r = UInt64(risultati[i])
+            let p = c.piatto.map { $0 == r } ?? false
+            let g = c.graduale.map { $0 == r } ?? false
+            let esito = (p && g) ? "OK" : p ? "OK(piatto)" : g ? "OK(graduale)" : "DIVERSO"
+            if esito == "DIVERSO" { diversi += 1 } else { ok += 1 }
+            righe.append("R \(modo) \(nome) a=\(hex(c.a)) b=\(hex(c.b)) c=\(hex(c.c)) apple=\(hex(r)) " +
+                "atteso=\(c.piatto.map(hex) ?? "-")/\(c.graduale.map(hex) ?? "-") \(esito)")
+        }
+    }
+}
+print("# casi: \(ok) uguali alla PR, \(diversi) diversi, \(errori) non compilati")
+for r in righe { print(r) }

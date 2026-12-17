@@ -1,0 +1,38 @@
+name: pr102-probe
+on:
+  push:
+    branches: [tools/pr102-probe]
+permissions:
+  contents: write
+jobs:
+  build:
+    # Su Intel si compila comunque per Apple Silicon (arm64).
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Quali shader compila il compilatore Metal di Apple (Metal 3.1)
+        run: |
+          : > shader-ci.txt
+          for f in kernel/*.metal; do
+            n=$(basename "$f" .metal)
+            if xcrun -sdk macosx metal -std=metal3.1 -c "$f" -o "/tmp/$n.air" 2> "/tmp/$n.err"; then
+              echo "OK $n" >> shader-ci.txt
+            else
+              echo "ERRORE $n: $(tr '\n' ' ' < /tmp/$n.err | cut -c1-300)" >> shader-ci.txt
+            fi
+          done
+          cat shader-ci.txt
+      - name: Compila il programma di prova (Apple Silicon)
+        run: |
+          swiftc -O -target arm64-apple-macos13 prove102.swift -o prove102-m4
+          codesign -s - -f prove102-m4
+          file prove102-m4
+      - name: Salva programma e controllo nel ramo
+        run: |
+          base64 -i prove102-m4 -o prove102-m4.b64
+          shasum -a 256 prove102-m4 > prove102-m4.sha256
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add prove102-m4.b64 prove102-m4.sha256 shader-ci.txt
+          git commit -m "build: prove102-m4 [skip ci]"
+          git push
