@@ -226,8 +226,11 @@ fn processor_gs() -> u64 {
 
 /// A driver starts on `device`: the boot log names it before the start
 /// begins, so a start that never ends leaves its culprit in the record the
-/// USB log receives when it resumes, and the screen's step shows it.
+/// USB log receives when it resumes, and the screen's step shows it. Each
+/// has the step watchdog's whole time, as each has its start's
+/// (`stela_driver_base::budget::renew`).
 fn device_starting(device: &str) {
+    super::step_watchdog::progress();
     output::arguments(format_args!("HOST DEVICE {device} start\n"));
     crate::status::progress(device);
 }
@@ -1232,7 +1235,10 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
     // Set in the boot's own tree like the sleep refusal below.
     let wifi_native = stela_boot_core::wifi_native::choose(
         wifi_native_asked(options),
-        guest_network.as_ref().map(network::GuestNetwork::wireless),
+        guest_network
+            .as_ref()
+            .filter(|network| !network.absent())
+            .map(network::GuestNetwork::wireless),
         handoff.wifi_native_earlier,
     );
     if let Some(line) = wifi_native.line() {
@@ -3881,7 +3887,7 @@ fn start_devices(
                 log,
                 fdr,
                 journal,
-                inputs,
+                mut inputs,
                 mut links,
                 network_account,
                 gpus,
@@ -4095,7 +4101,24 @@ fn start_devices(
             // install needs it, and the guest takes one of the others.
             let network = wants_network.then(|| {
                 crate::status::begin("Getting a network address");
-                network::HostNetwork::open(&mut links, host_clock, handoff, options)
+                let opened = network::HostNetwork::open(&mut links, host_clock, handoff, options);
+                // An install has nothing to do without one, so it waits for
+                // a cable or a phone where it stopped before.
+                let opened = match (opened, host_usb.as_mut()) {
+                    (Err(refusal), Some(usb)) if options.install.is_some() => {
+                        network::HostNetwork::wait_for_one(
+                            refusal,
+                            &mut links,
+                            usb,
+                            &mut inputs.devices,
+                            host_clock,
+                            handoff,
+                            options,
+                        )
+                    }
+                    (opened, _) => opened,
+                };
+                opened
                     .inspect(|network| crate::status::done(network.describe()))
                     .map(|network| network::Shared(Rc::new(RefCell::new(network))))
                     .inspect_err(|error| {
@@ -4147,7 +4170,19 @@ fn start_devices(
                              adapter is free for it",
                     );
                 })
-                .ok(),
+                .ok()
+                // An installed macOS gets an Ethernet port with no link, so
+                // a phone's USB tethering can connect it later. A start
+                // whose own client holds the PC's adapter is an install,
+                // which keeps what it had.
+                .or_else(|| {
+                    network.is_none().then(|| {
+                        network::GuestNetwork::unplugged(
+                            network::unplugged_station(options.ecid),
+                            handoff.root,
+                        )
+                    })
+                }),
                 false => {
                     adapters.extend(links.devices.iter().map(|device| {
                         network::adapter_account(device.location(), "started, not used")
