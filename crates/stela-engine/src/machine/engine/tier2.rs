@@ -80,6 +80,21 @@ static SHARED: [core::sync::atomic::AtomicU32; SHARED_SLOTS] =
 /// before its set started over) had settled.
 static SHARED_SPARED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// Whether a promotion whose plan forms no region stops before emission
+/// (`--tier2-skip-no-region`, PR #118). Off, it emits and compares as
+/// before the change.
+static SKIP_NO_REGION: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Turn the early stop of a promotion without a region on or off.
+pub fn set_skip_no_region(on: bool) {
+    SKIP_NO_REGION.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the early stop is on.
+pub fn skip_no_region() -> bool {
+    SKIP_NO_REGION.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Share settled blocks between the PEs (`--tier2-shared-settle`), or not.
 pub fn set_shared_settle(on: bool) {
     SHARED_SETTLE.store(on, core::sync::atomic::Ordering::Relaxed);
@@ -453,7 +468,17 @@ impl<H: Host, D: Devices> Machine<H, D> {
         let first = self.preparation(variant);
         first.admit(source);
         let preparation = self.preparation(Self::traced(variant));
-        let (compiled, input) = match preparation.prepare_region(source, pc, limit) {
+        // Off, the whole window is emitted as before PR #118, a missing
+        // one refused; on, a plan of the entry block alone stops here.
+        let prepared = if skip_no_region() {
+            preparation.prepare_region(source, pc, limit)
+        } else {
+            match preparation.prepare_window(source, pc, limit, true) {
+                Some(result) => result.map(Some),
+                None => return Promotion::Refused,
+            }
+        };
+        let (compiled, input) = match prepared {
             Ok(Some(super::prepare::Prepared::Block {
                 compiled, input, ..
             })) => (compiled, input),

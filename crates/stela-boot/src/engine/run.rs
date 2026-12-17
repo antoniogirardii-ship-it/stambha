@@ -3683,7 +3683,7 @@ pub(super) fn tier2_report(tier2: &stela_engine::machine::engine::tier2::Tier2Co
     format!(
         "PES TIER2 promoted={} installed={} unchanged={} refused={} exits={} exits_side={} \
          deopts={} checks={} check_mismatches={} check_skipped={} mismatch_pc={:#x} \
-         no_region={} identical={} shared_settle={} shared_spared={}",
+         no_region={} identical={} skip_no_region={} shared_settle={} shared_spared={}",
         tier2.promoted,
         tier2.installed,
         tier2.unchanged,
@@ -3697,6 +3697,11 @@ pub(super) fn tier2_report(tier2: &stela_engine::machine::engine::tier2::Tier2Co
         tier2.mismatch_pc,
         tier2.no_region,
         tier2.identical,
+        if stela_engine::machine::engine::tier2::skip_no_region() {
+            "on"
+        } else {
+            "off"
+        },
         if stela_engine::machine::engine::tier2::shared_settle() {
             "on"
         } else {

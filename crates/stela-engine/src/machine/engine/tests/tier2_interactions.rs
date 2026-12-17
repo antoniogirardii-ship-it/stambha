@@ -74,6 +74,24 @@ fn unchanged_promotions_count_single_blocks_and_identical_regions() {
     }
 }
 
+#[test]
+fn the_early_stop_switch_counts_promotions_as_the_full_emission_does() {
+    // On or off, a single block is a promotion without a region and a loop
+    // one whose region matched tier 1: only the work before differs.
+    for on in [true, false] {
+        crate::machine::engine::tier2::set_skip_no_region(on);
+        for (words, expected) in [(&[RET][..], (1, 0)), (&LOOP[..], (0, 1))] {
+            let mut machine = machine(words);
+            tier2_on(&mut machine);
+            let tier1 = fetched(&mut machine, BASE);
+            assert_eq!(promoted(&mut machine, BASE), tier1);
+            let counts = machine.statistics.tier2;
+            assert_eq!((counts.no_region, counts.identical), expected);
+        }
+    }
+    crate::machine::engine::tier2::set_skip_no_region(false);
+}
+
 /// A TLBI of everything.
 fn all(machine: &mut M) {
     machine.tlb_maintained(Reach::All, Everywhere::All, None);

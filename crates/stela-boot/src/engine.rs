@@ -1439,6 +1439,18 @@ fn run_machine<H: Host>(
     let tier2 = tier2_options(options);
     machine.set_tier2(tier2);
     output::arguments(format_args!("{}", tier2_line(tier2)));
+    if options.ttbr0_sixteen {
+        output::arguments(format_args!(
+            "TTBR0 SIXTEEN on (--ttbr0-sixteen): native address space switches keep \
+             sixteen values, compared in a loop, in place of eight\n"
+        ));
+    }
+    if options.tier2_skip_no_region && options.tier2_runs() {
+        output::arguments(format_args!(
+            "TIER2 SKIP NO REGION on (--tier2-skip-no-region): a promotion whose plan \
+             holds its entry block alone stops before emission\n"
+        ));
+    }
     let amx_model = options.amx_model();
     machine.set_amx_model(amx_model.0);
     if amx_model == stela_boot_core::options::AmxModel::ALL {
@@ -1928,6 +1940,12 @@ pub(crate) fn tier2_options(
     stela_engine::machine::engine::tier2::set_shared_settle(
         options.tier2_runs() && options.tier2_shared_settle,
     );
+    stela_engine::machine::engine::tier2::set_skip_no_region(
+        options.tier2_runs() && options.tier2_skip_no_region,
+    );
+    // Not tier 2's, but set here too, before any PE compiles: every PE's
+    // machine is made through this, and a thunk reads it when compiled.
+    stela_compiler::x86_64::table_switch::set_sixteen(options.ttbr0_sixteen);
     options
         .tier2_runs()
         .then(|| stela_engine::machine::engine::tier2::Tier2Options::on(options.tier2_check))

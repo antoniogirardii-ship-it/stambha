@@ -595,6 +595,17 @@ pub const TIER2_CHECK: &str = "--tier2-check";
 /// gave tier 1's code back.
 pub const TIER2_SHARED_SETTLE: &str = "--tier2-shared-settle";
 
+/// Stops a tier-2 promotion before emission when its plan holds only its
+/// entry block (`--tier2-skip-no-region`, PR #118): the key is settled as
+/// when the emitted code matched tier 1's, without emitting it. Off unless
+/// given, for an A/B: off, a promotion emits and compares as before.
+pub const TIER2_SKIP_NO_REGION: &str = "--tier2-skip-no-region";
+
+/// Native TTBR0 switches keep sixteen address spaces (`--ttbr0-sixteen`,
+/// PR #117), compared in a loop, in place of eight compared unrolled. Off
+/// unless given, for an A/B.
+pub const TTBR0_SIXTEEN: &str = "--ttbr0-sixteen";
+
 /// Reads the rest of a translation pack read on demand into memory in the
 /// background once the guest runs (`--pack-preload on|off`, off unless
 /// given): large sequential reads of the USB on idle time, never ahead of a
@@ -1022,6 +1033,12 @@ pub struct System {
     /// Share tier 2's settled blocks between the PEs
     /// ([`TIER2_SHARED_SETTLE`]).
     pub tier2_shared_settle: bool,
+    /// Stop a promotion whose plan forms no region before emission
+    /// ([`TIER2_SKIP_NO_REGION`]).
+    pub tier2_skip_no_region: bool,
+    /// Keep sixteen address spaces in native TTBR0 switches
+    /// ([`TTBR0_SIXTEEN`]).
+    pub ttbr0_sixteen: bool,
     /// Preload the translation pack in the background ([`PACK_PRELOAD`]):
     /// `None` unless given, which does not preload ([`Self::pack_preload`]).
     pub pack_preload: Option<bool>,
@@ -1236,6 +1253,8 @@ impl Default for System {
             tier2: None,
             tier2_check: false,
             tier2_shared_settle: false,
+            tier2_skip_no_region: false,
+            ttbr0_sixteen: false,
             pack_preload: None,
             host_cursor: None,
             laptop: None,
@@ -1978,6 +1997,8 @@ impl fmt::Display for System {
         line.value(TIER2, self.tier2.map(|on| if on { "on" } else { "off" }))?;
         line.flag(TIER2_CHECK, self.tier2_check)?;
         line.flag(TIER2_SHARED_SETTLE, self.tier2_shared_settle)?;
+        line.flag(TIER2_SKIP_NO_REGION, self.tier2_skip_no_region)?;
+        line.flag(TTBR0_SIXTEEN, self.ttbr0_sixteen)?;
         line.value(
             PACK_PRELOAD,
             self.pack_preload.map(|on| if on { "on" } else { "off" }),
