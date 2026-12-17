@@ -59,6 +59,75 @@ const HEAT_KEYS: usize = 16 * 1024;
 /// The blocks a PE settles (does not promote again) at once.
 const SETTLED_KEYS: usize = 64 * 1024;
 
+/// **Shared settled blocks** (`--tier2-shared-settle`). A PE settles a block
+/// tier 2 left as it was in its own set, of [`SETTLED_KEYS`], which starts
+/// over when full; every other PE still promotes and compiles it again, and
+/// so does this one once its set started over. On Antonio's 6-PE boot (39
+/// minutes, 0.6.6) tier 2 promoted 800,727 blocks and installed 20,606: 97%
+/// of its compiles gave tier 1's code back. With this switch, a block one
+/// PE settled is settled for all: the PEs share a table of the settled
+/// keys' fingerprints, [`SHARED_SLOTS`] of them, each key probing
+/// [`SHARED_PROBES`] slots, a full probe overwriting its first. A
+/// fingerprint two keys share leaves one of them unpromoted: tier 1's code
+/// runs, as for every block tier 2 never sees, so a collision costs speed,
+/// never correctness.
+static SHARED_SETTLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+const SHARED_SLOTS: usize = 1 << 19;
+const SHARED_PROBES: usize = 4;
+static SHARED: [core::sync::atomic::AtomicU32; SHARED_SLOTS] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; SHARED_SLOTS];
+/// Promotions the shared table spared: blocks another PE (or this one,
+/// before its set started over) had settled.
+static SHARED_SPARED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Share settled blocks between the PEs (`--tier2-shared-settle`), or not.
+pub fn set_shared_settle(on: bool) {
+    SHARED_SETTLE.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the PEs share their settled blocks.
+pub fn shared_settle() -> bool {
+    SHARED_SETTLE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Promotions the shared table spared this boot.
+pub fn shared_spared() -> u64 {
+    SHARED_SPARED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// A key's first slot and its fingerprint (never 0, an empty slot's).
+fn shared_hash(key: Key) -> (usize, u32) {
+    // SplitMix64's finalizer over the three fields.
+    let mix = |mut z: u64| {
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let h = mix(key.0 ^ mix(key.1 ^ mix(u64::from(key.2).wrapping_add(0x9e37_79b9_7f4a_7c15))));
+    ((h as usize) % SHARED_SLOTS, ((h >> 32) as u32) | 1)
+}
+
+fn shared_settled(key: Key) -> bool {
+    let (slot, print) = shared_hash(key);
+    (0..SHARED_PROBES).any(|probe| {
+        SHARED[(slot + probe) % SHARED_SLOTS].load(core::sync::atomic::Ordering::Relaxed) == print
+    })
+}
+
+fn shared_settle_key(key: Key) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let (slot, print) = shared_hash(key);
+    for probe in 0..SHARED_PROBES {
+        let entry = &SHARED[(slot + probe) % SHARED_SLOTS];
+        match entry.compare_exchange(0, print, Relaxed, Relaxed) {
+            Ok(_) => return,
+            Err(found) if found == print => return,
+            Err(_) => {}
+        }
+    }
+    SHARED[slot].store(print, Relaxed);
+}
+
 /// How tier 2 runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tier2Options {
@@ -179,6 +248,11 @@ impl Tier2 {
         if self.settled.contains(&key) {
             return false;
         }
+        if shared_settle() && shared_settled(key) {
+            self.heat.remove(&key);
+            SHARED_SPARED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            return false;
+        }
         if self.heat.len() >= HEAT_KEYS && !self.heat.contains_key(&key) {
             self.heat.clear();
         }
@@ -191,6 +265,9 @@ impl Tier2 {
     /// Promote `key` no more.
     pub(super) fn settle(&mut self, key: Key) {
         self.heat.remove(&key);
+        if shared_settle() {
+            shared_settle_key(key);
+        }
         if self.settled.len() >= SETTLED_KEYS {
             self.settled.clear();
         }
@@ -420,4 +497,39 @@ enum Promotion {
     Installed,
     Unchanged,
     Refused,
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_settled_in_the_shared_table_is_found_and_others_are_not() {
+        let key = (0xfffffe00_1234_5678, 0x8_1234_5000, 7);
+        assert!(!shared_settled(key));
+        shared_settle_key(key);
+        assert!(shared_settled(key));
+        shared_settle_key(key);
+        assert!(!shared_settled((key.0 + 4, key.1 + 4, 7)));
+        assert!(!shared_settled((key.0, key.1, 8)));
+        assert_ne!(shared_hash(key).1, 0);
+    }
+
+    #[test]
+    fn a_full_probe_still_takes_the_newest_key() {
+        let (slot, _) = shared_hash((0x1000, 0x2000, 1));
+        let mut same = alloc::vec::Vec::new();
+        let mut pc = 0u64;
+        while same.len() < SHARED_PROBES + 1 {
+            pc += 4;
+            let key = (pc, 0x9000_0000 + pc, 3);
+            if shared_hash(key).0 == slot {
+                same.push(key);
+            }
+        }
+        for &key in &same {
+            shared_settle_key(key);
+        }
+        assert!(shared_settled(*same.last().unwrap()));
+    }
 }

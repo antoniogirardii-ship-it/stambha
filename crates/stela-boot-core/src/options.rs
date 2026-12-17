@@ -581,6 +581,13 @@ pub const TIER2: &str = "--tier2";
 /// standing. A debug mode, hand-written as [`TIER2`] is.
 pub const TIER2_CHECK: &str = "--tier2-check";
 
+/// Shares the blocks tier 2 settled between the PEs
+/// (`--tier2-shared-settle`): one a PE's tier 2 left as tier 1 compiled it
+/// is promoted by no other PE (`machine::engine::tier2`'s shared table).
+/// Off unless given, for an A/B: on Antonio's boot 97% of the promotions
+/// gave tier 1's code back.
+pub const TIER2_SHARED_SETTLE: &str = "--tier2-shared-settle";
+
 /// Reads the rest of a translation pack read on demand into memory in the
 /// background once the guest runs (`--pack-preload on|off`, off unless
 /// given): large sequential reads of the USB on idle time, never ahead of a
@@ -1003,6 +1010,9 @@ pub struct System {
     pub tier2: Option<bool>,
     /// Check tier 2 ([`TIER2_CHECK`]), which runs it.
     pub tier2_check: bool,
+    /// Share tier 2's settled blocks between the PEs
+    /// ([`TIER2_SHARED_SETTLE`]).
+    pub tier2_shared_settle: bool,
     /// Preload the translation pack in the background ([`PACK_PRELOAD`]):
     /// `None` unless given, which does not preload ([`Self::pack_preload`]).
     pub pack_preload: Option<bool>,
@@ -1215,6 +1225,7 @@ impl Default for System {
             core_trial: false,
             tier2: None,
             tier2_check: false,
+            tier2_shared_settle: false,
             pack_preload: None,
             host_cursor: None,
             laptop: None,
@@ -1955,6 +1966,7 @@ impl fmt::Display for System {
         line.flag(CORE_TRIAL, self.core_trial)?;
         line.value(TIER2, self.tier2.map(|on| if on { "on" } else { "off" }))?;
         line.flag(TIER2_CHECK, self.tier2_check)?;
+        line.flag(TIER2_SHARED_SETTLE, self.tier2_shared_settle)?;
         line.value(
             PACK_PRELOAD,
             self.pack_preload.map(|on| if on { "on" } else { "off" }),

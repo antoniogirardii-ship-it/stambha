@@ -1925,6 +1925,9 @@ pub(crate) fn firmware_picture_at_stop() {
 pub(crate) fn tier2_options(
     options: &stela_boot_core::options::System,
 ) -> Option<stela_engine::machine::engine::tier2::Tier2Options> {
+    stela_engine::machine::engine::tier2::set_shared_settle(
+        options.tier2_runs() && options.tier2_shared_settle,
+    );
     options
         .tier2_runs()
         .then(|| stela_engine::machine::engine::tier2::Tier2Options::on(options.tier2_check))
