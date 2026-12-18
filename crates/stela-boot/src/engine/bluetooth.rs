@@ -560,16 +560,21 @@ impl HostBluetooth {
         let mut rest = Vec::new();
         for hci in controllers {
             let location = hci.binding().device().location.clone();
-            match hci.initialization() {
-                Some(Ok(_)) if self.awaiting && taken.is_none() => taken = Some((hci, location)),
+            let started = match hci.initialization() {
+                Some(Ok(_)) => true,
                 Some(Err(error)) => {
                     output::arguments(format_args!(
                         "BLUETOOTH RELEND {location} came back but its start failed: {error}; \
                          the model stays\n"
                     ));
-                    rest.push(hci);
+                    false
                 }
-                _ => rest.push(hci),
+                None => false,
+            };
+            if started && self.awaiting && taken.is_none() {
+                taken = Some((hci, location));
+            } else {
+                rest.push(hci);
             }
         }
         let old = taken.map(|(hci, location)| {
