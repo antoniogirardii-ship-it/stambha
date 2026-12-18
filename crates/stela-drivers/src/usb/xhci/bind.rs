@@ -128,10 +128,19 @@ pub(crate) fn bind_with_provider(
                 ),
                 AFTER_BOOT_TETHERING,
             )),
-            Ok(plan) if after_boot && !matches!(plan, Plan::Hid(..)) => found.unused.push((
-                format!("{} interface {}", device.location, interface.number),
-                AFTER_BOOT,
-            )),
+            // The lent Bluetooth controller that left the bus binds again
+            // (`--bluetooth-relend`, [`bluetooth::relend`]).
+            Ok(plan)
+                if after_boot
+                    && !matches!(plan, Plan::Hid(..))
+                    && !(matches!(plan, Plan::Bluetooth(_))
+                        && bluetooth::relend::awaited(&device.descriptor)) =>
+            {
+                found.unused.push((
+                    format!("{} interface {}", device.location, interface.number),
+                    AFTER_BOOT,
+                ));
+            }
             // Neither a Bulk-Only nor a UAS disk gets a configuration,
             // command or settle wait on a controller started for no disk.
             Ok(Plan::Storage(_)) if mass_storage_unused => found.unused.push((
@@ -329,6 +338,7 @@ pub(super) async fn bind_after_boot_with(
     let mut endpoints = Vec::new();
     let mut inputs = Vec::new();
     let mut links = Vec::new();
+    let mut controllers = Vec::new();
     for interface in all.iter().filter(|i| configuration::primary(i)) {
         let plan =
             a.with(|c| configuration::plan_with_controller(device, interface, &all, Some(c)));
@@ -346,6 +356,12 @@ pub(super) async fn bind_after_boot_with(
                 endpoints.extend(binding.endpoints());
                 links.push((location, binding));
             }
+            // The lent Bluetooth controller that left the bus
+            // (`--bluetooth-relend`, [`bluetooth::relend`]).
+            Ok(Plan::Bluetooth(binding)) if bluetooth::relend::awaited(&device.descriptor) => {
+                endpoints.extend(binding.endpoints());
+                controllers.push((location, binding));
+            }
             Ok(_) => found.unused.push((location, AFTER_BOOT)),
             Err(_) if ethernet::listed(&device.descriptor) => {
                 found.unused.push((location, AFTER_BOOT))
@@ -359,7 +375,7 @@ pub(super) async fn bind_after_boot_with(
             )),
         }
     }
-    if inputs.is_empty() && links.is_empty() {
+    if inputs.is_empty() && links.is_empty() && controllers.is_empty() {
         return;
     }
     let configured = async {
@@ -387,6 +403,15 @@ pub(super) async fn bind_after_boot_with(
             error,
         ));
         return;
+    }
+    for (location, binding) in controllers {
+        let attached = a.with_dma(|held, dma| {
+            bluetooth::UsbHci::attach_held(shared.clone(), held, device, binding, dma)
+        });
+        match attached.and_then(|attached| attached) {
+            Ok(transport) => found.bluetooth.push(transport),
+            Err(error) => found.failures.push((location, error)),
+        }
     }
     for (location, binding) in links {
         match cdc::UsbNet::start(a, shared.clone(), device, binding, true).await {

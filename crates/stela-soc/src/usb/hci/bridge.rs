@@ -1444,6 +1444,35 @@ impl Bridge {
         }
         self.fall(Cause::HostFailed, now)
     }
+
+    /// The host's controller that failed came back to the bus, started
+    /// again with its firmware (`--bluetooth-relend`). A bridge that fell
+    /// back for that failure lends it again: the controller is kept out
+    /// until the guest's next HCI Reset is answered ([`Self::resync`]), its
+    /// start-up and restarts are counted again from none, and the guest
+    /// gets a Hardware Error event (Vol 4 Part E 7.7.16), after which its
+    /// host stack resets the controller. Nothing for a bridge that did not
+    /// fall back, or fell back for another cause.
+    pub fn chip_returned(&mut self) -> Vec<Step> {
+        if !matches!(
+            self.fallen,
+            Some(Fallback {
+                cause: Cause::HostFailed,
+                ..
+            })
+        ) {
+            return Vec::new();
+        }
+        self.fallen = None;
+        self.resync();
+        self.pending = None;
+        self.started = false;
+        self.last_reset = false;
+        self.unsorted_reset = None;
+        self.came_up = false;
+        self.counters.restarts = 0;
+        self.as_sent(vec![Step::Guest(vec![HARDWARE_ERROR, 1, 0])])
+    }
 }
 
 #[cfg(test)]

@@ -45,6 +45,7 @@ fn connect_late(node: Node, after_boot: bool) -> (Rc<RefCell<Hardware>>, Changes
                 changes.added.failures.append(&mut poll.added.failures);
                 changes.added.storage.append(&mut poll.added.storage);
                 changes.added.disks.append(&mut poll.added.disks);
+                changes.added.bluetooth.append(&mut poll.added.bluetooth);
                 if !host.attachment_due() {
                     break;
                 }
@@ -98,6 +99,62 @@ fn a_disk_that_arrives_after_boot_is_reported_unused_and_not_started() {
             .all(|(_, why)| *why != crate::usb::xhci::AFTER_BOOT)
     );
     assert!(model.borrow().nodes[&0].configured);
+}
+
+/// The IDs the model's devices give.
+const MODEL_IDS: (u16, u16) = (0x1234, 0x5678);
+
+/// A full-speed Bluetooth dongle: the HCI interface 0 (E0/01/01) with its
+/// interrupt IN and bulk IN/OUT endpoints.
+fn bluetooth_dongle() -> Node {
+    let mut node = Node::leaf(FULL_SPEED);
+    node.configuration_override = Some(vec![
+        9, 2, 39, 0, 1, 1, 0, 0x80, 50, // configuration
+        9, 4, 0, 0, 3, 0xe0, 0x01, 0x01, 0, // HCI interface
+        7, 5, 0x81, 3, 16, 0, 1, // events
+        7, 5, 0x82, 2, 64, 0, 0, // ACL in
+        7, 5, 0x02, 2, 64, 0, 0, // ACL out
+    ]);
+    node
+}
+
+/// `--bluetooth-relend`: a Bluetooth controller that arrives after boot is
+/// kept unused, unless it is the lent one the engine awaits
+/// ([`crate::usb::bluetooth::relend`]), which is configured and started for
+/// the engine to lend again; while other IDs are awaited it stays unused.
+#[test]
+fn only_the_awaited_bluetooth_controller_binds_again_after_boot() {
+    use crate::usb::bluetooth::relend;
+    let unused = |changes: &Changes| {
+        changes.added.bluetooth.is_empty()
+            && changes
+                .added
+                .unused
+                .iter()
+                .any(|(_, why)| *why == crate::usb::xhci::AFTER_BOOT)
+    };
+    relend::returned();
+    let (model, changes, _) = connect_late(bluetooth_dongle(), true);
+    assert!(unused(&changes), "{:?}", changes.added.unused);
+    assert!(!model.borrow().nodes[&0].configured);
+    relend::await_return(MODEL_IDS.0, MODEL_IDS.1 + 1);
+    let (_, changes, _) = connect_late(bluetooth_dongle(), true);
+    assert!(unused(&changes), "other IDs are awaited");
+    relend::await_return(MODEL_IDS.0, MODEL_IDS.1);
+    let (model, changes, _) = connect_late(bluetooth_dongle(), true);
+    relend::returned();
+    assert_eq!(
+        changes.added.bluetooth.len(),
+        1,
+        "{:?} {:?}",
+        changes.added.failures,
+        changes.added.unused
+    );
+    assert!(model.borrow().nodes[&0].configured);
+    assert_eq!(
+        relend::ids(&changes.added.bluetooth[0].binding().device().descriptor),
+        MODEL_IDS
+    );
 }
 
 #[test]

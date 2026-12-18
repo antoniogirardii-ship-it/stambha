@@ -648,6 +648,20 @@ impl Hci {
         state.steps(steps);
     }
 
+    /// The lent host controller that failed came back, started again: a
+    /// bridge that fell back for it lends it again, and the guest is told
+    /// to reset it ([`bridge::Bridge::chip_returned`]). Whether it did.
+    pub fn host_returned(&mut self) -> bool {
+        let state = &mut self.state;
+        let Some(bridge) = state.bridge.as_mut() else {
+            return false;
+        };
+        let steps = bridge.chip_returned();
+        let rejoined = !steps.is_empty();
+        state.steps(steps);
+        rejoined
+    }
+
     /// The function's trace since it was last taken.
     pub fn take_trace(&mut self) -> Vec<Traced> {
         core::mem::take(&mut self.state.trace)
@@ -1996,6 +2010,36 @@ mod tests {
             hci.fallback().map(|f| f.cause),
             Some(bridge::Cause::HostFailed)
         );
+    }
+
+    /// A failed host controller that comes back (`--bluetooth-relend`) is
+    /// lent again: the guest gets a Hardware Error, the controller stays out
+    /// until the guest's HCI Reset, which goes to it, and its answer and
+    /// the commands after it are the controller's again.
+    #[test]
+    fn a_failed_host_controller_that_comes_back_is_lent_again_after_a_reset() {
+        let mut hci = bridged();
+        assert!(!hci.host_returned(), "nothing fell back");
+        command(&mut hci, &[0x03, 0x0c, 0]).unwrap();
+        hci.take();
+        hci.host_failed();
+        read(&mut hci, EVENTS, EVENT_PACKET);
+        assert!(hci.fallback().is_some());
+        assert!(hci.host_returned());
+        assert_eq!(hci.fallback(), None);
+        assert_eq!(read(&mut hci, EVENTS, EVENT_PACKET), [vec![0x10, 1, 0]]);
+        assert!(!hci.host_returned(), "once");
+        // Its stack resets the controller: the reset goes out, its answer
+        // comes back, and the next command goes to the controller too.
+        command(&mut hci, &[0x03, 0x0c, 0]).unwrap();
+        assert!(hci.take().is_some(), "the reset goes to the controller");
+        hci.deliver_event(&[0x0e, 4, 1, 0x03, 0x0c, 0]);
+        assert_eq!(
+            read(&mut hci, EVENTS, EVENT_PACKET).concat(),
+            [0x0e, 4, 1, 0x03, 0x0c, 0]
+        );
+        command(&mut hci, &[0x09, 0x10, 0]).unwrap();
+        assert!(hci.take().is_some(), "lent again");
     }
 
     /// A bus reset drops the command in flight; the controller's events stay

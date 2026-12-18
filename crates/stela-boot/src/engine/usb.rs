@@ -40,6 +40,7 @@ use stela_drivers::{
     input::InputDevice,
     probe::{Adapter, native::usb4},
     usb::{
+        bluetooth::UsbHci,
         storage::UsbStorage,
         xhci::{self, Found},
     },
@@ -182,6 +183,10 @@ pub struct HostUsb {
     /// Devices lent whole that came back to the bus, claimed again for
     /// their guest ports ([`Self::take_returned`]).
     returned: Vec<super::forward::Returned>,
+    /// The lent Bluetooth controller that left the bus and came back,
+    /// started again with its firmware (`--bluetooth-relend`,
+    /// [`Self::take_bluetooth`]).
+    bluetooth: Vec<UsbHci>,
 }
 
 impl HostUsb {
@@ -219,6 +224,7 @@ impl HostUsb {
             root,
             kept: Vec::new(),
             returned: Vec::new(),
+            bluetooth: Vec::new(),
             links: Vec::new(),
             _storage: storage,
             timer: PollTimer::new(tsc_hz / POLL_HZ, super::host::rdtsc()),
@@ -280,6 +286,12 @@ impl HostUsb {
         core::mem::take(&mut self.returned)
     }
 
+    /// The lent Bluetooth controller that came back since the last call,
+    /// started again (`--bluetooth-relend`), for the guest's to take.
+    pub fn take_bluetooth(&mut self) -> Vec<UsbHci> {
+        core::mem::take(&mut self.bluetooth)
+    }
+
     pub fn firmware_missing(&self) -> bool {
         self.firmware.missing()
     }
@@ -327,8 +339,16 @@ impl HostUsb {
                 timed || host.attachment_due()
             };
             let returned = &mut self.returned;
+            let bluetooth = &mut self.bluetooth;
             let changes = due.then(|| {
                 let mut changes = host.poll_after_boot(&mut self.dma, firmware);
+                // The lent Bluetooth controller that left the bus and came
+                // back (`--bluetooth-relend`) gets its firmware again here,
+                // under the same lock, as the boot's probe gave it.
+                for mut hci in core::mem::take(&mut changes.added.bluetooth) {
+                    let _ = hci.initialize_with_provider(firmware, Default::default());
+                    bluetooth.push(hci);
+                }
                 // A device lent whole that left the bus and came back
                 // (`stela_drivers::usb::forwarding::awaited`) is claimed
                 // again here, under the same lock, for its guest port.

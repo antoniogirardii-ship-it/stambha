@@ -367,6 +367,13 @@ impl AppleDevices {
         }
     }
 
+    /// The host's Bluetooth controller that failed came back: a guest's
+    /// controller lent behind it is lent again (`--bluetooth-relend`).
+    /// Whether it was.
+    pub fn bluetooth_host_returned(&mut self) -> bool {
+        self.usb_bluetooth().is_some_and(|hci| hci.host_returned())
+    }
+
     /// What the bridge to a lent host controller reports: why it fell back
     /// to the model, if it has, its counters, and whether the guest wrote a
     /// BD_ADDR the controller does not have; `None` unless one is lent.

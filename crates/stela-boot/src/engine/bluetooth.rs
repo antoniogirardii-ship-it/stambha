@@ -36,7 +36,7 @@ use stela_boot_core::options::System;
 use stela_drivers::{
     bluetooth::{bcm4377, intel_pcie},
     probe::native::{Bcm4377, IntelBluetooth, PcieController, PcieHci},
-    usb::bluetooth::{InitializationReport, Packet, UsbHci},
+    usb::bluetooth::{InitializationReport, Packet, UsbHci, relend},
 };
 use stela_soc::{
     machine::{
@@ -169,6 +169,12 @@ pub struct HostBluetooth {
     le: LeLog,
     /// The lent controller's pairing log, to report.
     notes: Vec<UsbBluetoothNote>,
+    /// Whether a lent USB controller that leaves the bus is lent again when
+    /// it comes back (`--bluetooth-relend`), whether it is awaited now, and
+    /// how many times it came back.
+    relend: bool,
+    awaiting: bool,
+    rejoins: u64,
 }
 
 /// What the log said of a lent controller's LE scan: the last scan it
@@ -279,6 +285,12 @@ impl Drop for HostBluetooth {
     }
 }
 
+/// Controllers that came back with no guest's controller to take them,
+/// released in the loader's root `root`.
+pub fn release(controllers: Vec<UsbHci>, root: u64) {
+    super::network::in_loader_root(root, || drop(controllers));
+}
+
 /// Send `hci` Linux's shutdown and say what it answered.
 fn shutdown(hci: &mut UsbHci, location: &str) {
     match hci.shutdown(SHUTDOWN_BUDGET_US) {
@@ -347,6 +359,9 @@ impl HostBluetooth {
             power_cycles: 0,
             le: LeLog::default(),
             notes: Vec::new(),
+            relend: false,
+            awaiting: false,
+            rejoins: 0,
         })
     }
 
@@ -375,6 +390,9 @@ impl HostBluetooth {
             power_cycles: 0,
             le: LeLog::default(),
             notes: Vec::new(),
+            relend: false,
+            awaiting: false,
+            rejoins: 0,
         }
     }
 
@@ -423,6 +441,15 @@ impl HostBluetooth {
             }
         };
         guest.capture = options.bluetooth_trace;
+        guest.relend = options.bluetooth_relend && guest.lent;
+        if options.bluetooth_relend {
+            let line = if guest.relend {
+                "BLUETOOTH RELEND on: a lent USB controller that leaves the bus is started and lent again when it comes back (experiment)\n"
+            } else {
+                "BLUETOOTH RELEND off: it needs a lent controller (--bluetooth-lend)\n"
+            };
+            output::arguments(format_args!("{line}"));
+        }
         guest.autoconnect = options.bluetooth_autoconnect && guest.lent;
         if options.bluetooth_autoconnect {
             let line = if guest.lent {
@@ -509,6 +536,70 @@ impl HostBluetooth {
         self.failed = true;
         self.failure_due = true;
         self.link.clear();
+        if self.relend
+            && let Controller::Usb(hci) = &self.controller
+        {
+            let (vendor, product) = relend::ids(&hci.binding().device().descriptor);
+            relend::await_return(vendor, product);
+            self.awaiting = true;
+            output::arguments(format_args!(
+                "BLUETOOTH RELEND {} {vendor:04x}:{product:04x} awaited: when it comes back to \
+                 the bus it is started and lent to macOS again\n",
+                self.location
+            ));
+        }
+    }
+
+    /// The lent controller that left the bus came back, started again
+    /// with its firmware (`HostUsb::take_bluetooth`, `--bluetooth-relend`): the first that initialized replaces the one
+    /// that failed, the guest's bridge leaves its fallback and macOS is
+    /// told to reset it. Those not taken, and the old transport, are
+    /// released in the loader's root.
+    pub fn returned(&mut self, controllers: Vec<UsbHci>, devices: &mut AppleDevices) {
+        let mut taken = None;
+        let mut rest = Vec::new();
+        for hci in controllers {
+            let location = hci.binding().device().location.clone();
+            match hci.initialization() {
+                Some(Ok(_)) if self.awaiting && taken.is_none() => taken = Some((hci, location)),
+                Some(Err(error)) => {
+                    output::arguments(format_args!(
+                        "BLUETOOTH RELEND {location} came back but its start failed: {error}; \
+                         the model stays\n"
+                    ));
+                    rest.push(hci);
+                }
+                _ => rest.push(hci),
+            }
+        }
+        let old = taken.map(|(hci, location)| {
+            relend::returned();
+            self.awaiting = false;
+            self.failed = false;
+            self.failure_due = false;
+            self.fell_back = false;
+            self.restarts = 0;
+            self.lend = None;
+            self.link.clear();
+            self.rejoins += 1;
+            self.location = location;
+            let rejoined = devices.bluetooth_host_returned();
+            output::arguments(format_args!(
+                "BLUETOOTH RELEND {} came back ({}): {}\n",
+                self.location,
+                self.rejoins,
+                if rejoined {
+                    "lent to macOS again, which is told to reset it (HCI Hardware Error)"
+                } else {
+                    "the guest's bridge had not fallen back for it, so nothing changed for macOS"
+                }
+            ));
+            core::mem::replace(&mut self.controller, Controller::Usb(Box::new(hci)))
+        });
+        super::network::in_loader_root(self.root, || {
+            drop(old);
+            drop(rest);
+        });
     }
 
     /// Reports the guest's controller going up or down.

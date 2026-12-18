@@ -417,6 +417,9 @@ pub const GPU_OLD_ATTACHMENT_ORDER: &str = "--gpu-old-attachment-order";
 /// (`stela_soc::usb::hci::bridge::hogp`).
 pub const BLUETOOTH_MOUSE_GUEST: &str = "--bluetooth-mouse-guest";
 
+/// A lent Bluetooth controller that left the bus is started and lent again when it comes back (`--bluetooth-relend`): see [`System::bluetooth_relend`].
+pub const BLUETOOTH_RELEND: &str = "--bluetooth-relend";
+
 /// Keeps Gen12's CCS aux compression on for Intel GPUs under ANV
 /// (`--intel-ccs`). Without it ANV runs with `INTEL_DEBUG=noccs`, as RADV
 /// runs without DCC: with CCS on, Iris Xe GPUs drew garbled UI and hung in
@@ -835,6 +838,8 @@ pub struct System {
     pub gpu_old_attachment_order: bool,
     /// A lent Bluetooth mouse stays macOS's ([`BLUETOOTH_MOUSE_GUEST`]).
     pub bluetooth_mouse_guest: bool,
+    /// Lend the Bluetooth controller again when it comes back to the bus ([`BLUETOOTH_RELEND`]).
+    pub bluetooth_relend: bool,
     /// Keep Intel's CCS compression on ([`INTEL_CCS`]).
     pub intel_ccs: bool,
     /// The NVRAM boot volume the loader chose (`--boot-volume`), naming the
@@ -1196,6 +1201,7 @@ impl Default for System {
             gpu_strict_families: false,
             gpu_old_attachment_order: false,
             bluetooth_mouse_guest: false,
+            bluetooth_relend: false,
             intel_ccs: false,
             boot_command: None,
             upgrade: false,
@@ -1885,6 +1891,7 @@ impl fmt::Display for System {
         line.flag(GPU_STRICT_FAMILIES, self.gpu_strict_families)?;
         line.flag(GPU_OLD_ATTACHMENT_ORDER, self.gpu_old_attachment_order)?;
         line.flag(BLUETOOTH_MOUSE_GUEST, self.bluetooth_mouse_guest)?;
+        line.flag(BLUETOOTH_RELEND, self.bluetooth_relend)?;
         line.flag(INTEL_CCS, self.intel_ccs)?;
         line.flag(boot_selection::UPGRADE_OPTION, self.upgrade)?;
         line.flag(

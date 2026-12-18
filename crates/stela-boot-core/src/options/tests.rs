@@ -1600,3 +1600,12 @@ fn gpu_retire_try_round_trips_and_is_off_unless_written() {
     assert!(on.gpu_retire_try);
     assert!(on.to_string().contains(GPU_RETIRE_TRY));
 }
+
+#[test]
+fn bluetooth_relend_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.bluetooth_relend);
+    let on = round_trip(&format!("--system {BLUETOOTH_RELEND}"));
+    assert!(on.bluetooth_relend);
+    assert!(on.to_string().contains(BLUETOOTH_RELEND));
+}
