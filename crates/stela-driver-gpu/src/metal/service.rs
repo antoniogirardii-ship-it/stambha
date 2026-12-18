@@ -41,7 +41,7 @@ use identity::{DeviceEpoch, ObjectHandle, ObjectTable, TableError};
 use libraries::LibraryNames;
 pub use shared::{
     DisplayTarget, IMPORT_AGAIN_OPERATION, IMPORT_OPERATION, JobReport, JobSlice, Served,
-    ServiceHost, SharedService,
+    ServiceHost, SharedService, retire_skipped, retire_try, set_retire_try,
 };
 use stela_contracts::gate::MemoryRange;
 use wire::{Fault, Handle, NegotiateRequest, NegotiateResponse, Operation, Record, Span, Status};

@@ -1590,6 +1590,15 @@ fn tier2_runs_only_when_asked() {
 }
 
 #[test]
+fn gpu_retire_try_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.gpu_retire_try);
+    let on = round_trip(&format!("--system {GPU_RETIRE_TRY}"));
+    assert!(on.gpu_retire_try);
+    assert!(on.to_string().contains(GPU_RETIRE_TRY));
+}
+
+#[test]
 fn display_size_takes_a_size_or_native_and_the_last_wins() {
     use crate::display_choice::Setting;
     let plain = round_trip("--system");
