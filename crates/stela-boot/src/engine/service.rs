@@ -343,6 +343,16 @@ impl Service {
             if let Some(input) = input.as_mut() {
                 input.add(arrived);
             }
+            // `--bluetooth-relend`: the lent controller came back.
+            let controllers = usb.take_bluetooth();
+            if !controllers.is_empty() {
+                match bluetooth.as_mut() {
+                    Some(bluetooth) => {
+                        devices.serve(|devices| bluetooth.returned(controllers, devices));
+                    }
+                    None => bluetooth::release(controllers, usb.root()),
+                }
+            }
             let links = usb.take_links();
             if !links.is_empty() {
                 network::arrived(network.as_mut(), links, usb.root());

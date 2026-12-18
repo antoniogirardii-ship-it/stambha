@@ -419,6 +419,9 @@ pub const GPU_STRICT_FAMILIES: &str = "--gpu-strict-families";
 /// (`stela_soc::usb::hci::bridge::hogp`).
 pub const BLUETOOTH_MOUSE_GUEST: &str = "--bluetooth-mouse-guest";
 
+/// A lent Bluetooth controller that left the bus is started and lent again when it comes back (`--bluetooth-relend`): see [`System::bluetooth_relend`].
+pub const BLUETOOTH_RELEND: &str = "--bluetooth-relend";
+
 /// Keeps Gen12's CCS aux compression on for Intel GPUs under ANV
 /// (`--intel-ccs`). Without it ANV runs with `INTEL_DEBUG=noccs`, as RADV
 /// runs without DCC: with CCS on, Iris Xe GPUs drew garbled UI and hung in
@@ -881,6 +884,8 @@ pub struct System {
     pub gpu_strict_families: bool,
     /// A lent Bluetooth mouse stays macOS's ([`BLUETOOTH_MOUSE_GUEST`]).
     pub bluetooth_mouse_guest: bool,
+    /// Lend the Bluetooth controller again when it comes back to the bus ([`BLUETOOTH_RELEND`]).
+    pub bluetooth_relend: bool,
     /// Keep Intel's CCS compression on ([`INTEL_CCS`]).
     pub intel_ccs: bool,
     /// Keep the NVMe disks' APST off ([`NVME_APST_OFF`]).
@@ -1262,6 +1267,7 @@ impl Default for System {
             gpu_order_blends: false,
             gpu_strict_families: false,
             bluetooth_mouse_guest: false,
+            bluetooth_relend: false,
             intel_ccs: false,
             nvme_apst_off: false,
             boot_command: None,
@@ -1965,6 +1971,7 @@ impl fmt::Display for System {
         line.flag(GPU_ORDER_BLENDS, self.gpu_order_blends)?;
         line.flag(GPU_STRICT_FAMILIES, self.gpu_strict_families)?;
         line.flag(BLUETOOTH_MOUSE_GUEST, self.bluetooth_mouse_guest)?;
+        line.flag(BLUETOOTH_RELEND, self.bluetooth_relend)?;
         line.flag(INTEL_CCS, self.intel_ccs)?;
         line.flag(NVME_APST_OFF, self.nvme_apst_off)?;
         line.flag(boot_selection::UPGRADE_OPTION, self.upgrade)?;

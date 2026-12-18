@@ -107,6 +107,7 @@ impl Host {
         added.unused.append(&mut found.unused);
         added.failures.append(&mut found.failures);
         added.resumed.append(&mut found.resumed);
+        added.bluetooth.append(&mut found.bluetooth);
     }
 
     fn start(&self, queued: Queued) -> Attaching {

@@ -64,6 +64,31 @@ impl Hci<Host> {
     ) -> Result<Self, BlockError> {
         controller.borrow_mut().device(device.id)?;
         let clock = controller.borrow().clock;
+        Self::attach_checked(controller, clock, device, binding, dma)
+    }
+
+    /// [`Self::attach`] in a step that already holds the controller `held`
+    /// (`--bluetooth-relend`), which checks the device and gives the clock
+    /// in place of a second borrow of `controller`.
+    pub(crate) fn attach_held(
+        controller: Shared,
+        held: &mut super::super::xhci::Controller,
+        device: &Device,
+        binding: Binding,
+        dma: &mut dyn DmaAllocator,
+    ) -> Result<Self, BlockError> {
+        held.device(device.id)?;
+        let clock = held.clock;
+        Self::attach_checked(controller, clock, device, binding, dma)
+    }
+
+    fn attach_checked(
+        controller: Shared,
+        clock: Clock,
+        device: &Device,
+        binding: Binding,
+        dma: &mut dyn DmaAllocator,
+    ) -> Result<Self, BlockError> {
         let clock_origin = clock_origin(clock)?;
         // Power-of-two size/alignment keeps each single-TRB buffer within a
         // 64 KiB boundary, including the largest supported ACL packet.

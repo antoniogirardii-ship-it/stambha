@@ -55,6 +55,7 @@ pub mod intel;
 pub mod mediatek;
 pub mod qca;
 pub mod realtek;
+pub mod relend;
 mod shutdown;
 
 pub use binding::{Binding, CLASS};

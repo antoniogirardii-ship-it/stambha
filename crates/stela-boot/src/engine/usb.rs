@@ -40,6 +40,7 @@ use stela_drivers::{
     input::InputDevice,
     probe::{Adapter, native::usb4},
     usb::{
+        bluetooth::UsbHci,
         storage::UsbStorage,
         xhci::{self, Found},
     },
@@ -179,6 +180,10 @@ pub struct HostUsb {
     timer: PollTimer,
     /// Where the last poll's time went ([`Self::split`]).
     split: Split<PIECES>,
+    /// The lent Bluetooth controller that left the bus and came back,
+    /// started again with its firmware (`--bluetooth-relend`,
+    /// [`Self::take_bluetooth`]).
+    bluetooth: Vec<UsbHci>,
 }
 
 impl HostUsb {
@@ -215,6 +220,7 @@ impl HostUsb {
             firmware,
             root,
             kept: Vec::new(),
+            bluetooth: Vec::new(),
             links: Vec::new(),
             _storage: storage,
             timer: PollTimer::new(tsc_hz / POLL_HZ, super::host::rdtsc()),
@@ -239,6 +245,12 @@ impl HostUsb {
     /// tethering turned on while macOS runs above all.
     pub fn take_links(&mut self) -> Vec<Adapter> {
         core::mem::take(&mut self.links)
+    }
+
+    /// The lent Bluetooth controller that came back since the last call,
+    /// started again (`--bluetooth-relend`), for the guest's to take.
+    pub fn take_bluetooth(&mut self) -> Vec<UsbHci> {
+        core::mem::take(&mut self.bluetooth)
     }
 
     /// Whether a host driver found firmware the USB lacks.
@@ -288,8 +300,16 @@ impl HostUsb {
             } else {
                 timed || host.attachment_due()
             };
+            let bluetooth = &mut self.bluetooth;
             let changes = due.then(|| {
-                let changes = host.poll_after_boot(&mut self.dma, firmware);
+                let mut changes = host.poll_after_boot(&mut self.dma, firmware);
+                // The lent Bluetooth controller that left the bus and came
+                // back (`--bluetooth-relend`) gets its firmware again here,
+                // under the same lock, as the boot's probe gave it.
+                for mut hci in core::mem::take(&mut changes.added.bluetooth) {
+                    let _ = hci.initialize_with_provider(firmware, Default::default());
+                    bluetooth.push(hci);
+                }
                 // A new device's driver may have found its firmware missing;
                 // the record is reached under the same lock, and printed
                 // after it.
