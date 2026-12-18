@@ -1445,6 +1445,12 @@ fn run_machine<H: Host>(
              sixteen values, compared in a loop, in place of eight\n"
         ));
     }
+    if options.gpu_retire_try {
+        output::arguments(format_args!(
+            "GPU RETIRE TRY on (--gpu-retire-try): a retire takes the GPU service only \
+             when no other call holds it\n"
+        ));
+    }
     if options.tier2_skip_no_region && options.tier2_runs() {
         output::arguments(format_args!(
             "TIER2 SKIP NO REGION on (--tier2-skip-no-region): a promotion whose plan \
@@ -1946,6 +1952,7 @@ pub(crate) fn tier2_options(
     // Not tier 2's, but set here too, before any PE compiles: every PE's
     // machine is made through this, and a thunk reads it when compiled.
     stela_compiler::x86_64::table_switch::set_sixteen(options.ttbr0_sixteen);
+    stela_drivers::gpu::metal::service::set_retire_try(options.gpu_retire_try);
     options
         .tier2_runs()
         .then(|| stela_engine::machine::engine::tier2::Tier2Options::on(options.tier2_check))

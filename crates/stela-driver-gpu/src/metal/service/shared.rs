@@ -101,6 +101,32 @@ pub use display::DisplayTarget;
 mod read_back;
 use read_back::{ReadBacks, Step};
 
+/// Whether a retire asks the service only when no other call holds it
+/// (`--gpu-retire-try`). Off, the gate's RETIRE waits its turn as any call
+/// does: on a busy GPU, the length of another PE's submission or compile,
+/// with the kext's lock held. On, a busy service answers that nothing is
+/// retired yet; the kext asks again at its next completion interrupt, so
+/// imported memory is released a little later, never lost.
+static RETIRE_TRY: AtomicBool = AtomicBool::new(false);
+
+/// Turns [`RETIRE_TRY`] on or off.
+pub fn set_retire_try(on: bool) {
+    RETIRE_TRY.store(on, Ordering::Relaxed);
+}
+
+/// Whether a retire waits for no other call ([`RETIRE_TRY`]).
+pub fn retire_try() -> bool {
+    RETIRE_TRY.load(Ordering::Relaxed)
+}
+
+/// The retires a busy service answered with nothing, for the boot log.
+static RETIRE_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// How many retires [`RETIRE_TRY`] answered without waiting.
+pub fn retire_skipped() -> u64 {
+    RETIRE_SKIPPED.load(Ordering::Relaxed)
+}
+
 pub struct SharedService<B: Backend, C: Compiler> {
     service: UnsafeCell<Service<B, C>>,
     locked: AtomicBool,
@@ -2201,6 +2227,19 @@ impl<B: Backend, C: Compiler + 'static> SharedService<B, C> {
     }
 
     /// Runs `call` on the service in a turn of its own.
+    /// [`Self::call`], unless another call holds the service now.
+    fn try_call<R>(&self, call: impl FnOnce(&mut Service<B, C>) -> R) -> Option<R> {
+        let mut turn = self.try_turn()?;
+        turn.catch_up();
+        let (mut call, mut result) = (Some(call), None);
+        (self.host.run)(self.host.stack, &mut || {
+            if let Some(call) = call.take() {
+                result = Some(call(&mut turn));
+            }
+        });
+        Some(result.expect("the platform runs what it is given"))
+    }
+
     fn call<R>(&self, call: impl FnOnce(&mut Service<B, C>) -> R) -> R {
         let mut turn = self.turn();
         turn.catch_up();
@@ -2750,6 +2789,14 @@ impl<B: Backend + Send, C: Compiler + Send + 'static> GateService for SharedServ
     }
 
     fn retired(&self) -> Option<NonZeroU64> {
+        if retire_try() {
+            return self
+                .try_call(|service| service.retired())
+                .unwrap_or_else(|| {
+                    RETIRE_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                    None
+                });
+        }
         self.call(|service| service.retired())
     }
 

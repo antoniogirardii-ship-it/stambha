@@ -1591,3 +1591,12 @@ fn tier2_runs_only_when_asked() {
         assert_eq!(System::parse(line).err(), Some(error), "{line}");
     }
 }
+
+#[test]
+fn gpu_retire_try_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.gpu_retire_try);
+    let on = round_trip(&format!("--system {GPU_RETIRE_TRY}"));
+    assert!(on.gpu_retire_try);
+    assert!(on.to_string().contains(GPU_RETIRE_TRY));
+}

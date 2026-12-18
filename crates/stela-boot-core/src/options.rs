@@ -606,6 +606,11 @@ pub const TIER2_SKIP_NO_REGION: &str = "--tier2-skip-no-region";
 /// unless given, for an A/B.
 pub const TTBR0_SIXTEEN: &str = "--ttbr0-sixteen";
 
+/// A GPU retire asks the service only when no other call holds it
+/// (`--gpu-retire-try`), and answers that nothing is retired otherwise.
+/// Off unless given, for an A/B.
+pub const GPU_RETIRE_TRY: &str = "--gpu-retire-try";
+
 /// Reads the rest of a translation pack read on demand into memory in the
 /// background once the guest runs (`--pack-preload on|off`, off unless
 /// given): large sequential reads of the USB on idle time, never ahead of a
@@ -1039,6 +1044,8 @@ pub struct System {
     /// Keep sixteen address spaces in native TTBR0 switches
     /// ([`TTBR0_SIXTEEN`]).
     pub ttbr0_sixteen: bool,
+    /// Retire without waiting for the GPU service ([`GPU_RETIRE_TRY`]).
+    pub gpu_retire_try: bool,
     /// Preload the translation pack in the background ([`PACK_PRELOAD`]):
     /// `None` unless given, which does not preload ([`Self::pack_preload`]).
     pub pack_preload: Option<bool>,
@@ -1255,6 +1262,7 @@ impl Default for System {
             tier2_shared_settle: false,
             tier2_skip_no_region: false,
             ttbr0_sixteen: false,
+            gpu_retire_try: false,
             pack_preload: None,
             host_cursor: None,
             laptop: None,
@@ -1999,6 +2007,7 @@ impl fmt::Display for System {
         line.flag(TIER2_SHARED_SETTLE, self.tier2_shared_settle)?;
         line.flag(TIER2_SKIP_NO_REGION, self.tier2_skip_no_region)?;
         line.flag(TTBR0_SIXTEEN, self.ttbr0_sixteen)?;
+        line.flag(GPU_RETIRE_TRY, self.gpu_retire_try)?;
         line.value(
             PACK_PRELOAD,
             self.pack_preload.map(|on| if on { "on" } else { "off" }),

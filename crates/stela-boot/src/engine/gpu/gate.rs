@@ -1173,8 +1173,14 @@ pub(in crate::engine) fn report_calls(tsc_hz: u64) {
         crate::native_mmio::shootdown::take_waits();
     output::arguments(format_args!(
         "\nGPU POSTED shootdowns={shootdowns}/{}us ranged={ranged} nmis={nmis} \
-         owed_nmis={owed}/{held} request:count/waited_us",
-        micros(shot)
+         owed_nmis={owed}/{held} retire_try={} retire_skipped={} request:count/waited_us",
+        micros(shot),
+        if stela_drivers::gpu::metal::service::retire_try() {
+            "on"
+        } else {
+            "off"
+        },
+        stela_drivers::gpu::metal::service::retire_skipped(),
     ));
     for &(request, count, waited) in posted.iter().take(SHOWN) {
         output::arguments(format_args!(
