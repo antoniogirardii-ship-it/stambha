@@ -155,7 +155,8 @@ pub(in crate::engine) fn log_link<C: ConfigSpace + ?Sized>(
     gpu: &C,
     port: Option<&Port>,
 ) {
-    let own = match link_report::read(gpu) {
+    let read = link_report::read(gpu);
+    let own = match &read {
         Ok(end) => format!("{end}"),
         Err(error) => format!("unreadable: {error:?}"),
     };
@@ -163,6 +164,17 @@ pub(in crate::engine) fn log_link<C: ConfigSpace + ?Sized>(
     output::arguments(format_args!(
         "GPU {address} link {when}: GPU {own}; {above}\n"
     ));
+    // A link that lost lanes moves the GPU's memory traffic at a fraction
+    // of its bandwidth: every copy to and from the guest's RAM slows with it.
+    if let Some((negotiated, widest)) = read.ok().and_then(|end| end.narrowed()) {
+        output::arguments(format_args!(
+            "GPU LINK NARROW {address} {when}: the link runs x{negotiated} of the GPU's \
+             x{widest}, so its transfers have about 1/{} of their bandwidth; the firmware \
+             trained it so: reseat the card, check a riser cable, or set the slot's PCIe \
+             speed to Gen3 in the firmware's settings\n",
+            widest / negotiated
+        ));
+    }
 }
 
 /// `GPU <address> L1 PM Substates: <what was found and done>`: the link
