@@ -72,6 +72,23 @@ impl LinkEnd {
     pub fn answers(&self) -> bool {
         self.vendor != u16::MAX
     }
+
+    /// The link's negotiated width and the widest its end supports, from
+    /// Link Status and Link Capabilities; `None` without the PCI Express
+    /// capability or with a width of zero (a link that is down).
+    pub fn width(&self) -> Option<(u16, u16)> {
+        let express = self.express.as_ref()?;
+        let negotiated = express.link_status >> 4 & 0x3f;
+        let widest = (express.link_capabilities >> 4 & 0x3f) as u16;
+        (negotiated != 0 && widest != 0).then_some((negotiated, widest))
+    }
+
+    /// The negotiated and widest widths when the link trained narrower
+    /// than its end supports, as a GPU's link that lost lanes does.
+    pub fn narrowed(&self) -> Option<(u16, u16)> {
+        self.width()
+            .filter(|&(negotiated, widest)| negotiated < widest)
+    }
 }
 
 /// Read what [`LinkEnd`] holds of the function `config` reaches. A function
@@ -294,6 +311,21 @@ mod tests {
         fn write32(&mut self, _: u16, _: u32) -> Result<(), ConfigError> {
             unreachable!("the report only reads")
         }
+    }
+
+    /// A link that trained narrower than its end supports is told apart
+    /// from one at its full width (`GPU LINK NARROW`).
+    #[test]
+    fn a_link_that_trained_narrower_than_its_end_supports_is_narrowed() {
+        let full = read(&root_port()).unwrap();
+        assert_eq!(full.width(), Some((8, 8)));
+        assert_eq!(full.narrowed(), None);
+        let mut words = root_port();
+        // Link Status: gen4 x1, DLLLA.
+        words.0[0x68 / 4] = 0x2014_0142;
+        let narrow = read(&words).unwrap();
+        assert_eq!(narrow.width(), Some((1, 8)));
+        assert_eq!(narrow.narrowed(), Some((1, 8)));
     }
 
     /// A root port with L1 and L1.2 on, a slot, AER, LTR and L1SS.
