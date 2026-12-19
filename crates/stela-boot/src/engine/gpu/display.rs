@@ -118,6 +118,39 @@ struct KmsScanout {
     retry_tsc: u64,
 }
 
+impl KmsScanout {
+    /// Whether a flush may ask for a flip now: always, unless
+    /// `--display-flip-wait` holds asks after a busy answer until the next
+    /// vertical blank.
+    fn flip_due(&self) -> bool {
+        !FLIP_WAIT.load(Ordering::Relaxed) || host::rdtsc() >= self.retry_tsc
+    }
+
+    /// The counter just past the display's next vertical blank, when a flip
+    /// the engine was busy with can be taken: from the blank the last look
+    /// dated, else a quarter of a period from now.
+    fn next_flip_tsc(&self) -> u64 {
+        let now = host::rdtsc();
+        let period = self
+            .tsc_hz
+            .saturating_mul(1000)
+            .checked_div(u64::from(self.refresh_millihertz))
+            .unwrap_or(0);
+        if period == 0 {
+            return now;
+        }
+        // A sixteenth of a period after the blank, for the flip to land.
+        let margin = period / 16;
+        match self.vblank_tsc {
+            Some(blank) if blank <= now => {
+                let age = (now - blank) % period;
+                now + (period - age) + margin
+            }
+            _ => now + period / 4,
+        }
+    }
+}
+
 impl Scanout for KmsScanout {
     fn mode(&self) -> ScanoutMode {
         self.mode
@@ -285,37 +318,6 @@ impl Scanout for KmsScanout {
                 .as_ref()
                 .is_some_and(|(_, display)| display.queued() && self.flip_due())
             || self.composition.pending()
-    }
-
-    /// Whether a flush may ask for a flip now: always, unless
-    /// `--display-flip-wait` holds asks after a busy answer until the next
-    /// vertical blank.
-    fn flip_due(&self) -> bool {
-        !FLIP_WAIT.load(Ordering::Relaxed) || host::rdtsc() >= self.retry_tsc
-    }
-
-    /// The counter just past the display's next vertical blank, when a flip
-    /// the engine was busy with can be taken: from the blank the last look
-    /// dated, else a quarter of a period from now.
-    fn next_flip_tsc(&self) -> u64 {
-        let now = host::rdtsc();
-        let period = self
-            .tsc_hz
-            .saturating_mul(1000)
-            .checked_div(u64::from(self.refresh_millihertz))
-            .unwrap_or(0);
-        if period == 0 {
-            return now;
-        }
-        // A sixteenth of a period after the blank, for the flip to land.
-        let margin = period / 16;
-        match self.vblank_tsc {
-            Some(blank) if blank <= now => {
-                let age = (now - blank) % period;
-                now + (period - age) + margin
-            }
-            _ => now + period / 4,
-        }
     }
 
     fn flush(&mut self) -> Result<()> {
