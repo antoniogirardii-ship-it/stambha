@@ -1451,6 +1451,12 @@ fn run_machine<H: Host>(
              when no other call holds it\n"
         ));
     }
+    if options.display_flip_wait {
+        output::arguments(format_args!(
+            "DISPLAY FLIP WAIT on (--display-flip-wait): a flip the display engine answered \
+             busy is asked again at the next vertical blank\n"
+        ));
+    }
     if options.tier2_skip_no_region && options.tier2_runs() {
         output::arguments(format_args!(
             "TIER2 SKIP NO REGION on (--tier2-skip-no-region): a promotion whose plan \
@@ -1953,6 +1959,7 @@ pub(crate) fn tier2_options(
     // machine is made through this, and a thunk reads it when compiled.
     stela_compiler::x86_64::table_switch::set_sixteen(options.ttbr0_sixteen);
     stela_drivers::gpu::metal::service::set_retire_try(options.gpu_retire_try);
+    gpu::display::set_flip_wait(options.display_flip_wait);
     options
         .tier2_runs()
         .then(|| stela_engine::machine::engine::tier2::Tier2Options::on(options.tier2_check))

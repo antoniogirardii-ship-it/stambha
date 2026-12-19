@@ -614,6 +614,9 @@ pub const TTBR0_SIXTEEN: &str = "--ttbr0-sixteen";
 /// Off unless given, for an A/B.
 pub const GPU_RETIRE_TRY: &str = "--gpu-retire-try";
 
+/// A flip the GPU's display engine answered busy is asked again at the next vertical blank rather than at every flush before it (`--display-flip-wait`): see [`System::display_flip_wait`].
+pub const DISPLAY_FLIP_WAIT: &str = "--display-flip-wait";
+
 /// Reads the rest of a translation pack read on demand into memory in the
 /// background once the guest runs (`--pack-preload on|off`, off unless
 /// given): large sequential reads of the USB on idle time, never ahead of a
@@ -1051,6 +1054,8 @@ pub struct System {
     pub ttbr0_sixteen: bool,
     /// Retire without waiting for the GPU service ([`GPU_RETIRE_TRY`]).
     pub gpu_retire_try: bool,
+    /// Hold a busy display flip's next ask for the next vertical blank ([`DISPLAY_FLIP_WAIT`]).
+    pub display_flip_wait: bool,
     /// Preload the translation pack in the background ([`PACK_PRELOAD`]):
     /// `None` unless given, which does not preload ([`Self::pack_preload`]).
     pub pack_preload: Option<bool>,
@@ -1269,6 +1274,7 @@ impl Default for System {
             tier2_skip_no_region: false,
             ttbr0_sixteen: false,
             gpu_retire_try: false,
+            display_flip_wait: false,
             pack_preload: None,
             host_cursor: None,
             laptop: None,
@@ -2015,6 +2021,7 @@ impl fmt::Display for System {
         line.flag(TIER2_SKIP_NO_REGION, self.tier2_skip_no_region)?;
         line.flag(TTBR0_SIXTEEN, self.ttbr0_sixteen)?;
         line.flag(GPU_RETIRE_TRY, self.gpu_retire_try)?;
+        line.flag(DISPLAY_FLIP_WAIT, self.display_flip_wait)?;
         line.value(
             PACK_PRELOAD,
             self.pack_preload.map(|on| if on { "on" } else { "off" }),

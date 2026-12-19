@@ -113,6 +113,9 @@ struct KmsScanout {
     /// Last brightness level applied to the Linux `BACKLIGHT_RAW` device,
     /// so rapid keypresses step smoothly even during a DPCD AUX ramp.
     last_backlight: Option<u32>,
+    /// `--display-flip-wait`: after a flip the engine answered busy, the
+    /// counter before which no flush asks again ([`Self::next_flip_tsc`]).
+    retry_tsc: u64,
 }
 
 impl Scanout for KmsScanout {
@@ -280,15 +283,56 @@ impl Scanout for KmsScanout {
             || self
                 .display
                 .as_ref()
-                .is_some_and(|(_, display)| display.queued())
+                .is_some_and(|(_, display)| display.queued() && self.flip_due())
             || self.composition.pending()
     }
 
+    /// Whether a flush may ask for a flip now: always, unless
+    /// `--display-flip-wait` holds asks after a busy answer until the next
+    /// vertical blank.
+    fn flip_due(&self) -> bool {
+        !FLIP_WAIT.load(Ordering::Relaxed) || host::rdtsc() >= self.retry_tsc
+    }
+
+    /// The counter just past the display's next vertical blank, when a flip
+    /// the engine was busy with can be taken: from the blank the last look
+    /// dated, else a quarter of a period from now.
+    fn next_flip_tsc(&self) -> u64 {
+        let now = host::rdtsc();
+        let period = self
+            .tsc_hz
+            .saturating_mul(1000)
+            .checked_div(u64::from(self.refresh_millihertz))
+            .unwrap_or(0);
+        if period == 0 {
+            return now;
+        }
+        // A sixteenth of a period after the blank, for the flip to land.
+        let margin = period / 16;
+        match self.vblank_tsc {
+            Some(blank) if blank <= now => {
+                let age = (now - blank) % period;
+                now + (period - age) + margin
+            }
+            _ => now + period / 4,
+        }
+    }
+
     fn flush(&mut self) -> Result<()> {
+        let due = self.flip_due();
         if let Some((name, display)) = &mut self.display {
             self.composition.flush(name, display, self.tsc_hz);
-            let flushed = display.flush();
+            // Held: a flip asked before the blank is only answered busy, and
+            // every ask waits on the GPU's queue with the frames' own work.
+            let flushed = if due { display.flush() } else { Ok(()) };
+            let busy = due && display.busy();
             finish_present(display, flushed)?;
+            if FLIP_WAIT.load(Ordering::Relaxed) {
+                if busy {
+                    FLIPS_HELD.fetch_add(1, Ordering::Relaxed);
+                }
+                self.retry_tsc = if busy { self.next_flip_tsc() } else { 0 };
+            }
         }
         self.follow_lid();
         self.follow_brightness();
@@ -436,6 +480,7 @@ impl KmsScanout {
             composition: composition::Composition::default(),
             panel: stela_boot_core::lid_panel::PanelPower::new(),
             last_backlight: None,
+            retry_tsc: 0,
         }
     }
 
@@ -624,6 +669,22 @@ static DRM_BACKLIGHT: AtomicBool = AtomicBool::new(false);
 /// Pending ACPI brightness-key notification (`NOTIFY_INC`/`NOTIFY_DEC`/etc.)
 /// relayed lock-free from [`crate::engine::aml`] to [`KmsScanout::flush`].
 static BRIGHTNESS_EVENT: AtomicU32 = AtomicU32::new(0);
+
+/// `--display-flip-wait`: a flip the engine answered busy is asked again
+/// at the next vertical blank, not at every flush before it.
+static FLIP_WAIT: AtomicBool = AtomicBool::new(false);
+/// The busy answers after which a flush held its next ask for the blank.
+static FLIPS_HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// Turn on `--display-flip-wait` ([`FLIP_WAIT`]).
+pub(crate) fn set_flip_wait(on: bool) {
+    FLIP_WAIT.store(on, Ordering::Relaxed);
+}
+
+/// The busy flips after which an ask was held for the blank, so far.
+pub(crate) fn flips_held() -> usize {
+    FLIPS_HELD.load(Ordering::Relaxed)
+}
 
 /// Whether a GPU's display shows on a built-in panel (eDP, LVDS or DSI).
 pub(in crate::engine) fn panel_shown() -> bool {

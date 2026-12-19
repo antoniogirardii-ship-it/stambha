@@ -727,11 +727,14 @@ fn a_busy_engine_keeps_the_flip_queued_for_a_later_flush_without_waiting() {
         display.present(&rows).unwrap();
         // The engine was busy: nothing waits, the frame stays queued.
         assert!(display.queued());
+        assert!(display.busy(), "the flush says the engine was busy");
         assert_eq!(display.buffers[0].framebuffer, front);
         display.flush().unwrap();
         assert!(display.queued());
+        assert!(display.busy());
         display.flush().unwrap();
         assert!(!display.queued());
+        assert!(!display.busy(), "a flip the engine took is not busy");
         assert_eq!(display.buffers[0].framebuffer, spare);
         display.present(&rows).unwrap();
         assert_eq!(display.buffers[0].framebuffer, back);

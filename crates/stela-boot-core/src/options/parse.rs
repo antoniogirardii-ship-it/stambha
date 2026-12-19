@@ -125,6 +125,7 @@ impl ParseState<'_> {
             TIER2_SKIP_NO_REGION => options.tier2_skip_no_region = true,
             TTBR0_SIXTEEN => options.ttbr0_sixteen = true,
             GPU_RETIRE_TRY => options.gpu_retire_try = true,
+            DISPLAY_FLIP_WAIT => options.display_flip_wait = true,
             PACK_PRELOAD => {
                 let on = match value().ok_or(Error::PackPreload)? {
                     "on" => true,

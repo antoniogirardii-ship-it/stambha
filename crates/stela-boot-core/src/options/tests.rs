@@ -1609,3 +1609,12 @@ fn bluetooth_relend_round_trips_and_is_off_unless_written() {
     assert!(on.bluetooth_relend);
     assert!(on.to_string().contains(BLUETOOTH_RELEND));
 }
+
+#[test]
+fn display_flip_wait_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.display_flip_wait);
+    let on = round_trip(&format!("--system {DISPLAY_FLIP_WAIT}"));
+    assert!(on.display_flip_wait);
+    assert!(on.to_string().contains(DISPLAY_FLIP_WAIT));
+}
