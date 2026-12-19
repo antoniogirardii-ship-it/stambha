@@ -166,7 +166,47 @@ pub(in crate::engine) fn log_link<C: ConfigSpace + ?Sized>(
     ));
     // A link that lost lanes moves the GPU's memory traffic at a fraction
     // of its bandwidth: every copy to and from the guest's RAM slows with it.
-    if let Some((negotiated, widest)) = read.ok().and_then(|end| end.narrowed()) {
+    if let Some((negotiated, widest)) = read.as_ref().ok().and_then(|end| end.narrowed()) {
+        // The raw link registers of both ends tell why: the port's Link
+        // Status bit 15 (Link Autonomous Bandwidth Status) for a width the
+        // hardware lowered by itself, as power management does, bit 14 (Link
+        // Bandwidth Management Status) for one lowered for reliability, and
+        // Link Control bit 9 (Hardware Autonomous Width Disable).
+        let raw = |end: &link_report::LinkEnd| {
+            end.express.as_ref().map_or_else(
+                || String::from("no express capability"),
+                |express| {
+                    format!(
+                        "capabilities {:08x} control {:04x} status {:04x}",
+                        express.link_capabilities, express.link_control, express.link_status
+                    )
+                },
+            )
+        };
+        let own_raw = read
+            .as_ref()
+            .map_or_else(|_| String::from("unreadable"), raw);
+        let port_raw = port.map_or_else(
+            || String::from("not read"),
+            |port| match port.read() {
+                Ok(end) => {
+                    let status = end
+                        .express
+                        .as_ref()
+                        .map_or(0, |express| express.link_status);
+                    format!(
+                        "{} autonomous {} bandwidth_management {}",
+                        raw(&end),
+                        status >> 15 & 1,
+                        status >> 14 & 1
+                    )
+                }
+                Err(error) => format!("unreadable: {error:?}"),
+            },
+        );
+        output::arguments(format_args!(
+            "GPU LINK NARROW {address} {when} registers: GPU {own_raw}; port {port_raw}\n"
+        ));
         output::arguments(format_args!(
             "GPU LINK NARROW {address} {when}: the link runs x{negotiated} of the GPU's \
              x{widest}, so its transfers have about 1/{} of their bandwidth; the firmware \
