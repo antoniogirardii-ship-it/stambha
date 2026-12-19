@@ -1625,3 +1625,12 @@ fn display_size_takes_a_size_or_native_and_the_last_wins() {
         );
     }
 }
+
+#[test]
+fn display_flip_wait_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.display_flip_wait);
+    let on = round_trip(&format!("--system {DISPLAY_FLIP_WAIT}"));
+    assert!(on.display_flip_wait);
+    assert!(on.to_string().contains(DISPLAY_FLIP_WAIT));
+}

@@ -497,6 +497,9 @@ pub struct Display<D> {
     stale: [Range<usize>; 3],
     /// The hidden buffer holds a frame whose flip is not requested yet.
     queued: bool,
+    /// The last flush's flip request found the engine still busy with the
+    /// one before ([`Self::busy`]).
+    busy: bool,
     /// The row a producer fills before it is copied to video memory.
     row: Vec<u8>,
     /// The outputs showing the picture; the first paces the flips and
@@ -1907,6 +1910,7 @@ impl<D: Drm> Display<D> {
             // Each buffer holds black, and the front the console's text.
             stale: [0..height as usize, 0..height as usize, 0..height as usize],
             queued: false,
+            busy: false,
             row: Vec::new(),
             heads,
             crtcs,
@@ -2626,6 +2630,13 @@ impl<D: Drm> Display<D> {
         self.queue()
     }
 
+    /// Whether the last flush asked for a flip the engine was still busy
+    /// with the one before: its next chance is the next vertical blank, so a
+    /// flush before it would only be answered busy again.
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
     /// Whether a frame waits in the hidden buffer for its flip to be
     /// requested, or an output that follows the first waits for its flip
     /// to the newest buffer ([`Self::flush`]).
@@ -2690,6 +2701,7 @@ impl<D: Drm> Display<D> {
         if !self.queued() || !self.drm.immediate() {
             return Ok(());
         }
+        self.busy = false;
         let mut flushed = self.apply_power();
         if let Err(error) = self.apply_retime()
             && flushed.is_ok()
@@ -2715,7 +2727,7 @@ impl<D: Drm> Display<D> {
                         head.behind = index != pacer && !head.off;
                     }
                 }
-                BUSY => {}
+                BUSY => self.busy = true,
                 error => {
                     self.queued = false;
                     flushed = Err(Error::Request(error));
@@ -2727,7 +2739,7 @@ impl<D: Drm> Display<D> {
                 continue;
             }
             match self.flip(index, self.buffers[0].framebuffer) {
-                BUSY => {}
+                BUSY => self.busy = true,
                 result => {
                     self.heads[index].behind = false;
                     if result != 0 && flushed.is_ok() {
