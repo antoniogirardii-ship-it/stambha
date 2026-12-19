@@ -15,7 +15,7 @@ mod timekeeping;
 mod transfer_times;
 mod usb;
 pub use transfer_times::{
-    PageWrites, PartTime, TRANSFER_PARTS, WRITE_PAGES, WRITE_PARTS, WriteTimes,
+    DCP_PHASES, PageWrites, PartTime, TRANSFER_PARTS, WRITE_PAGES, WRITE_PARTS, WriteTimes,
 };
 
 use crate::Result;
@@ -899,6 +899,33 @@ impl AppleDevices {
     /// the host's counter, from now on; `None` stops.
     pub fn time_transfers(&mut self, clock: Option<fn() -> u64>) {
         self.transfer_times.set_clock(clock);
+        for &(ans, _) in &self.storage_masters {
+            if let Some(ans) = self.bus.device_mut::<Ans>(ans) {
+                ans.set_run_clock(clock);
+            }
+        }
+    }
+
+    /// The display coprocessor step's phases since the last call, by
+    /// [`DCP_PHASES`], while transfers are timed.
+    pub fn take_dcp_times(&mut self) -> [PartTime; DCP_PHASES.len()] {
+        self.transfer_times.take_dcp()
+    }
+
+    /// The storage masters' run phases since the last call, together, by
+    /// [`crate::ans::RUN_PHASES`], while transfers are timed.
+    pub fn take_storage_run_times(&mut self) -> [PartTime; crate::ans::RUN_PHASES.len()] {
+        let mut total = [PartTime::default(); crate::ans::RUN_PHASES.len()];
+        for &(ans, _) in &self.storage_masters {
+            if let Some(ans) = self.bus.device_mut::<Ans>(ans) {
+                for (sum, part) in total.iter_mut().zip(ans.take_run_times()) {
+                    sum.calls += part.calls;
+                    sum.ticks = sum.ticks.wrapping_add(part.ticks);
+                    sum.longest = sum.longest.max(part.longest);
+                }
+            }
+        }
+        total
     }
 
     /// Each transfer part's calls, host ticks and longest call since the
@@ -1928,7 +1955,9 @@ impl AppleDevices {
             if !takes_step(written, &devices, || self.dcp_due(index, now)) {
                 continue;
             }
+            let mut lap = self.transfer_times.lap();
             self.service_dcp_link(index, cpu, memory, now)?;
+            lap.end_dcp(&mut self.transfer_times, 0);
             let master = &self.dcp_masters[index];
             if let Some((surface, stream)) = master.surface
                 && let Some((asc, dart)) = self.bus.pair_mut::<Asc, Dart>(master.asc, surface)
@@ -1943,6 +1972,7 @@ impl AppleDevices {
                     access: &mut access,
                 });
             }
+            lap.end_dcp(&mut self.transfer_times, 1);
             let mut finished = Ok(false);
             let presenting = self
                 .bus
@@ -1964,6 +1994,7 @@ impl AppleDevices {
                     ));
                 }
             }
+            lap.end_dcp(&mut self.transfer_times, 2);
             if presenting
                 && self.defer_dma
                 && let Some((surface, stream)) = master.surface
@@ -1989,6 +2020,7 @@ impl AppleDevices {
                 // the present and serves the link.
                 if let Some(compose) = coprocessor.compose(now, page, resolve) {
                     self.composes.push(compose);
+                    lap.end_dcp(&mut self.transfer_times, 3);
                     continue;
                 }
             }
@@ -2017,7 +2049,9 @@ impl AppleDevices {
                     DeviceError::TransferRefused(refuse!("DCPEXT swap surface").because(reason))
                 })?;
             }
+            lap.end_dcp(&mut self.transfer_times, 3);
             self.service_dcp_link(index, cpu, memory, now)?;
+            lap.end_dcp(&mut self.transfer_times, 4);
         }
         Ok(())
     }

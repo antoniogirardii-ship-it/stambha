@@ -14,6 +14,11 @@ pub const TRANSFER_PARTS: [&str; 9] = [
     "entry", "pmp", "aes", "storage", "gfx", "sep", "dcp", "usb", "settle",
 ];
 
+/// The display coprocessor step's own phases, in the order it runs them:
+/// its link DMA, the cursor's look, the compose's end and the refresh, the
+/// compose or present of a ready frame, and the link DMA after it.
+pub const DCP_PHASES: [&str; 5] = ["link", "cursor", "refresh", "present", "link_after"];
+
 /// One part's calls, host ticks in all and the longest call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PartTime {
@@ -65,6 +70,7 @@ pub(super) struct TransferTimes {
     clock: Option<fn() -> u64>,
     parts: [PartTime; TRANSFER_PARTS.len()],
     writes: WriteTimes,
+    dcp: [PartTime; DCP_PHASES.len()],
 }
 
 /// The time since the last part ended.
@@ -84,6 +90,12 @@ impl TransferTimes {
             clock: self.clock,
             last: self.clock.map_or(0, |clock| clock()),
         }
+    }
+
+    /// The display coprocessor step's phases since the last call, by
+    /// [`DCP_PHASES`].
+    pub(super) fn take_dcp(&mut self) -> [PartTime; DCP_PHASES.len()] {
+        core::mem::take(&mut self.dcp)
     }
 
     /// Each part's time since the last call, by [`TRANSFER_PARTS`].
@@ -128,6 +140,19 @@ impl Lap {
         let took = now.wrapping_sub(self.last);
         self.last = now;
         took
+    }
+
+    /// Display coprocessor phase `phase` (an index of [`DCP_PHASES`]) ended
+    /// now.
+    pub(super) fn end_dcp(&mut self, times: &mut TransferTimes, phase: usize) {
+        let took = self.split();
+        if self.clock.is_none() {
+            return;
+        }
+        let time = &mut times.dcp[phase];
+        time.calls += 1;
+        time.ticks = time.ticks.wrapping_add(took);
+        time.longest = time.longest.max(took);
     }
 
     /// Part `part` (an index of [`TRANSFER_PARTS`]) ended now.
@@ -213,5 +238,29 @@ mod tests {
         assert_eq!(writes.pages[WRITE_PAGES - 1].page, 0x10_0000 + 0xe000);
         assert_eq!((writes.other.calls, writes.other.parts), (1, [0, 1, 0]));
         assert_eq!(times.take_writes(), WriteTimes::default());
+    }
+
+    /// The display coprocessor step's phases count apart from the
+    /// transfer's parts, and only while a clock times them.
+    #[test]
+    fn display_coprocessor_phases_count_apart_while_timed() {
+        let mut times = TransferTimes::default();
+        let mut lap = times.lap();
+        lap.end_dcp(&mut times, 0);
+        assert_eq!(times.take_dcp(), [PartTime::default(); DCP_PHASES.len()]);
+        times.set_clock(Some(clock));
+        let mut lap = times.lap();
+        lap.end_dcp(&mut times, 0);
+        lap.end_dcp(&mut times, 3);
+        lap.end_dcp(&mut times, 3);
+        let dcp = times.take_dcp();
+        // The clock is shared with the other tests: at least one step a read.
+        assert_eq!(dcp[0].calls, 1);
+        assert!(dcp[0].ticks >= 10);
+        assert_eq!(dcp[3].calls, 2);
+        assert!(dcp[3].ticks >= 20 && dcp[3].longest >= 10);
+        assert_eq!(dcp[1].calls + dcp[2].calls + dcp[4].calls, 0);
+        assert_eq!(times.take(), [PartTime::default(); TRANSFER_PARTS.len()]);
+        assert_eq!(times.take_dcp(), [PartTime::default(); DCP_PHASES.len()]);
     }
 }

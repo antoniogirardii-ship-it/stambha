@@ -891,6 +891,37 @@ fn transfer_times_report<H: Host>(machine: &Machine<H, parallel::Board>, tsc_hz:
         ));
     }
     output::arguments(format_args!("{line}\n"));
+    // The display coprocessor step's own phases.
+    let dcp = machine.devices.with(|devices| devices.take_dcp_times());
+    if dcp.iter().any(|time| time.calls != 0) {
+        let mut line = String::from("DEVICE DCP STEP calls/us/longest_us");
+        for (name, time) in stela_soc::machine::DCP_PHASES.iter().zip(&dcp) {
+            line.push_str(&format!(
+                " {name}={}/{}/{}",
+                time.calls,
+                micros(time.ticks),
+                micros(time.longest)
+            ));
+        }
+        output::arguments(format_args!("{line}\n"));
+    }
+    // The storage step's own phases: where a disk command's time under the
+    // devices' lock goes.
+    let storage = machine
+        .devices
+        .with(|devices| devices.take_storage_run_times());
+    if storage.iter().any(|time| time.calls != 0) {
+        let mut line = String::from("DEVICE STORAGE RUN calls/us/longest_us");
+        for (name, time) in stela_soc::ans::RUN_PHASES.iter().zip(&storage) {
+            line.push_str(&format!(
+                " {name}={}/{}/{}",
+                time.calls,
+                micros(time.ticks),
+                micros(time.longest)
+            ));
+        }
+        output::arguments(format_args!("{line}\n"));
+    }
 }
 
 /// `DEVICE WRITE PARTS calls/entry_us/model_us/service_us/longest_us`:

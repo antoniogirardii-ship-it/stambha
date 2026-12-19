@@ -47,6 +47,11 @@ use alloc::{
     vec::Vec,
 };
 pub use bfh::BootImage;
+
+/// The phases of [`Ans::run`] `--profile` times: the host transfers that
+/// ended, the submitted commands' checks and execution (TCB, PRPs, the host
+/// request), the next look at the host disk, and the completions written.
+pub const RUN_PHASES: [&str; 4] = ["poll", "start", "look", "complete"];
 #[cfg(test)]
 use bfh::Identity;
 use copy::Copied;
@@ -309,6 +314,11 @@ pub struct Ans {
     /// Whether a completed read's copy to guest RAM is left to
     /// [`Self::take_copies`] ([`copy`]); otherwise it runs in place.
     defer_copies: bool,
+    /// `--profile`: the host clock that times [`Self::run`]'s phases, and
+    /// their calls and host ticks since the last [`Self::take_run_times`],
+    /// by [`RUN_PHASES`].
+    run_clock: Option<fn() -> u64>,
+    run_times: [crate::machine::PartTime; RUN_PHASES.len()],
     /// The read copies left since the last [`Self::take_copies`].
     copies: Vec<ReadCopy>,
 }
@@ -383,6 +393,8 @@ impl Ans {
             last_submission: None,
             inline: inline_key::Engine::default(),
             defer_copies: false,
+            run_clock: None,
+            run_times: [crate::machine::PartTime::default(); RUN_PHASES.len()],
             copies: Vec::new(),
         })
     }
@@ -579,6 +591,30 @@ impl Ans {
     pub fn with_inline_engine(mut self, engine: inline_key::Engine) -> Self {
         self.inline = engine;
         self
+    }
+
+    /// Time [`Self::run`]'s phases with `clock` (`--profile`), or not.
+    pub fn set_run_clock(&mut self, clock: Option<fn() -> u64>) {
+        self.run_clock = clock;
+    }
+
+    /// [`Self::run`]'s phases since the last call, by [`RUN_PHASES`].
+    pub fn take_run_times(&mut self) -> [crate::machine::PartTime; RUN_PHASES.len()] {
+        core::mem::take(&mut self.run_times)
+    }
+
+    /// End phase `index` of a timed run at the clock's now, from `last`.
+    fn run_lap(&mut self, index: usize, last: &mut u64) {
+        let Some(clock) = self.run_clock else {
+            return;
+        };
+        let now = clock();
+        let ticks = now.wrapping_sub(*last);
+        *last = now;
+        let part = &mut self.run_times[index];
+        part.calls += 1;
+        part.ticks = part.ticks.wrapping_add(ticks);
+        part.longest = part.longest.max(ticks);
     }
 
     /// Leave each completed read's copy to guest RAM to
@@ -785,6 +821,7 @@ impl Ans {
     }
 
     pub fn run(&mut self, port: &mut Port<'_, '_>, sart: &mut Sart) -> Result<(), MmioError> {
+        let mut lap = self.run_clock.map_or(0, |clock| clock());
         if !self.executing() {
             return Err(refuse(
                 NAME,
@@ -847,6 +884,7 @@ impl Ans {
             self.flushing = false;
             self.flushed(done.map(drop))?;
         }
+        self.run_lap(0, &mut lap);
         // Submitted commands execute in order; a host transfer runs while
         // the next ones execute.
         let mut refused = None;
@@ -920,9 +958,11 @@ impl Ans {
                 }
             }
         }
+        self.run_lap(1, &mut lap);
         if self.host_work() {
             self.look = self.medium.device.next_look(now);
         }
+        self.run_lap(2, &mut lap);
         // Completions publish in the order their commands completed, each
         // while its queue has room: queue backpressure leaves every
         // completed tag owned until the guest advances CQ head, and no
@@ -992,6 +1032,7 @@ impl Ans {
             self.completed.remove(index);
             self.update_irq(port.access);
         }
+        self.run_lap(3, &mut lap);
         // Discards still queued for a pause in transfers go to the disk
         // before the shutdown completes: its flush does not send them, and
         // the guest was told their blocks read as deallocated.
