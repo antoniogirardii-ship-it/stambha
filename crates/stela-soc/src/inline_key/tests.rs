@@ -156,3 +156,57 @@ fn compact_sealing_keeps_an_eight_byte_tag_with_the_same_binding() {
         );
     }
 }
+
+/// FIPS-197 appendix A.1: the key schedule's last round key.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_hardware_key_schedule_is_fips_197s() {
+    let key = [
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f,
+        0x3c,
+    ];
+    let schedule = hw::expand(&key);
+    assert_eq!(schedule.0[0], key);
+    assert_eq!(
+        schedule.0[10],
+        [
+            0xd0, 0x14, 0xf9, 0xa8, 0xc9, 0xee, 0x25, 0x89, 0xe1, 0x3f, 0x0c, 0xc8, 0xb6, 0x63,
+            0x0c, 0xa6
+        ]
+    );
+}
+
+/// `--aes-hw`: every data unit, in both directions, comes out of the AES
+/// instructions byte for byte as out of the software cipher, and back.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn hardware_units_match_the_software_cipher_both_ways() {
+    if !hw::available() {
+        return;
+    }
+    let keys = [
+        key(),
+        InlineKey(Zeroizing::new(core::array::from_fn(|n| {
+            (n * 37 + 11) as u8
+        }))),
+    ];
+    for key in &keys {
+        for (unit, units) in [(0u64, 1usize), (7, 3), (u64::MAX, 2)] {
+            let plain: Vec<u8> = (0..units).flat_map(unit_bytes).collect();
+            hw::set(false);
+            let mut soft = plain.clone();
+            key.transform(unit, &mut soft, true).unwrap();
+            assert!(hw::set(true));
+            let mut hard = plain.clone();
+            key.transform(unit, &mut hard, true).unwrap();
+            assert_eq!(hard, soft, "encrypt unit {unit} x{units}");
+            key.transform(unit, &mut hard, false).unwrap();
+            assert_eq!(hard, plain, "decrypt unit {unit} x{units}");
+            hw::set(false);
+            let mut back = soft.clone();
+            key.transform(unit, &mut back, false).unwrap();
+            assert_eq!(back, plain);
+        }
+    }
+    hw::set(false);
+}

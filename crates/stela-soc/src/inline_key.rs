@@ -25,6 +25,8 @@
 //! [`seal`]), not Apple's hardware format. As with the hardware's wrapped
 //! keys, nothing persists it: the AP asks the SEP again after each boot.
 use crate::Result;
+#[cfg(target_arch = "x86_64")]
+use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::RefCell;
 use hmac::{Hmac, Mac};
@@ -199,6 +201,11 @@ impl InlineKey {
         let (data_key, tweak_key) = self.0.split_at(BLOCK);
         let data_cipher = Aes128::new_from_slice(data_key).expect("16-byte AES-128 key");
         let tweak_cipher = Aes128::new_from_slice(tweak_key).expect("16-byte AES-128 key");
+        #[cfg(target_arch = "x86_64")]
+        if hw::on() {
+            transform_hw(data_key, &tweak_cipher, unit, data, encrypt);
+            return Ok(());
+        }
         let (units, _) = data.as_chunks_mut::<DATA_UNIT_BYTES>();
         for (index, chunk) in units.iter_mut().enumerate() {
             xts(
@@ -256,6 +263,37 @@ impl Engine {
 }
 
 /// Advance the XTS tweak by one block: multiply by the primitive element in
+/// [`InlineKey::transform`] on the processor's AES instructions
+/// ([`hw`]): each unit's first tweak from the software cipher, as the
+/// software path makes it, its doublings here, and the blocks in
+/// [`hw::unit`].
+#[cfg(target_arch = "x86_64")]
+fn transform_hw(data_key: &[u8], tweak_cipher: &Aes128, unit: u64, data: &mut [u8], encrypt: bool) {
+    let key: &[u8; BLOCK] = data_key.try_into().expect("16-byte AES-128 key");
+    let schedule = hw::expand(key);
+    let schedule = if encrypt {
+        schedule
+    } else {
+        hw::inverse(&schedule)
+    };
+    let mut tweaks = Box::new([[0u8; BLOCK]; hw::UNIT_BLOCKS]);
+    let (units, _) = data.as_chunks_mut::<DATA_UNIT_BYTES>();
+    for (index, chunk) in units.iter_mut().enumerate() {
+        let mut first = [0u8; BLOCK];
+        first[..8].copy_from_slice(&unit.wrapping_add(index as u64).to_le_bytes());
+        tweak_cipher.encrypt_block(GenericArray::from_mut_slice(&mut first));
+        let mut tweak = u128::from_le_bytes(first);
+        first.zeroize();
+        for slot in tweaks.iter_mut() {
+            *slot = tweak.to_le_bytes();
+            tweak = double_tweak(tweak);
+        }
+        tweak.zeroize();
+        hw::unit(&schedule, &tweaks, chunk, encrypt);
+    }
+    tweaks.zeroize();
+}
+
 /// GF(2^128), little-endian, reducing with x^128 + x^7 + x^2 + x + 1 (0x87),
 /// without a branch on the tweak.
 fn double_tweak(tweak: u128) -> u128 {
@@ -298,6 +336,9 @@ fn xts(data_cipher: &Aes128, tweak_cipher: &Aes128, unit: u64, data: &mut [u8], 
     masks.zeroize();
     tweak.zeroize();
 }
+
+#[cfg(target_arch = "x86_64")]
+pub mod hw;
 
 #[cfg(test)]
 mod tests;

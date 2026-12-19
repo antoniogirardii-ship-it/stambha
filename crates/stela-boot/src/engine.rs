@@ -1451,6 +1451,18 @@ fn run_machine<H: Host>(
              when no other call holds it\n"
         ));
     }
+    if options.aes_hw {
+        output::arguments(format_args!(
+            "{}",
+            if stela_soc::inline_key::hw::available() {
+                "AES HW on (--aes-hw): the guest disk's inline AES-XTS runs on the processor's \
+                 AES instructions\n"
+            } else {
+                "AES HW off: --aes-hw asked, but this processor reports no AES instructions; \
+                 the inline AES-XTS stays in software\n"
+            }
+        ));
+    }
     if options.display_flip_wait {
         output::arguments(format_args!(
             "DISPLAY FLIP WAIT on (--display-flip-wait): a flip the display engine answered \
@@ -1960,6 +1972,7 @@ pub(crate) fn tier2_options(
     stela_compiler::x86_64::table_switch::set_sixteen(options.ttbr0_sixteen);
     stela_drivers::gpu::metal::service::set_retire_try(options.gpu_retire_try);
     gpu::display::set_flip_wait(options.display_flip_wait);
+    stela_soc::inline_key::hw::set(options.aes_hw);
     options
         .tier2_runs()
         .then(|| stela_engine::machine::engine::tier2::Tier2Options::on(options.tier2_check))

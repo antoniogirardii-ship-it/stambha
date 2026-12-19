@@ -1618,3 +1618,12 @@ fn display_flip_wait_round_trips_and_is_off_unless_written() {
     assert!(on.display_flip_wait);
     assert!(on.to_string().contains(DISPLAY_FLIP_WAIT));
 }
+
+#[test]
+fn aes_hw_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.aes_hw);
+    let on = round_trip(&format!("--system {AES_HW}"));
+    assert!(on.aes_hw);
+    assert!(on.to_string().contains(AES_HW));
+}
