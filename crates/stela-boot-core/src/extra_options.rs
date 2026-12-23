@@ -146,11 +146,8 @@ mod tests {
     }
 
     #[test]
-    fn the_keyboard_option_reaches_the_line() {
-        let merged = merge(MAC, "--usb-forward 046d:c336").unwrap().unwrap();
-        assert_eq!(
-            System::parse(&merged.line).unwrap().usb_forward,
-            vec![(0x046d, 0xc336)]
-        );
+    fn a_written_option_reaches_the_line() {
+        let merged = merge(MAC, "--aes-hw").unwrap().unwrap();
+        assert!(System::parse(&merged.line).unwrap().aes_hw);
     }
 }
