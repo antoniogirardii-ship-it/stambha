@@ -3,15 +3,31 @@
 # So the chain runs: Stela.app (macOS) -> stela.efi (Linux) -> stambha for
 # Linux, Windows and macOS -> release.
 #
-# Runs only for a pushed `v*` tag, and publishes that tag's release.
+# Runs for a pushed `v*` tag, and publishes that tag's release. Run by hand
+# (Actions > release > Run workflow) on a branch, it builds the same
+# archives and keeps them as the run's artifacts, publishing nothing: a test
+# build without a tag.
 name: release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      app_run:
+        # GitHub sometimes finds no macos-15-intel runner for this fork
+        # ("not acquired by Runner of type hosted"): the app job then never
+        # starts and nothing after it runs. Stela.app comes only from
+        # guest/stela-app, so an earlier run's stela-app artifact (kept 7
+        # days) serves when those sources did not change since that run.
+        description: "Reuse Stela.app from this earlier run (its id); empty builds it"
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  # download-artifact reads stela-app from another run when app_run is set.
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -47,7 +63,7 @@ jobs:
             echo "::error::Cargo.toml has no [workspace.package] version"
             exit 1
           fi
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version (expected v$version)"
             exit 1
           fi
@@ -61,7 +77,13 @@ jobs:
 
   app:
     needs: version
-    runs-on: macos-26
+    if: ${{ !inputs.app_run }}
+    # macos-15-intel: neither macos-26 nor macos-15 arm64 runners were
+    # acquired for this fork ("not acquired by Runner of type hosted").
+    # Stela.app needs only Swift 5.9 and macOS 13
+    # (guest/stela-app/Package.swift), and build.sh builds it for arm64
+    # (STELA_APP_ARCH) whatever the runner's architecture.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -84,6 +106,8 @@ jobs:
 
   efi:
     needs: [version, app]
+    # With app_run set the app job is skipped, which would skip this job too.
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.app.result == 'success' || (needs.app.result == 'skipped' && inputs.app_run)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
@@ -164,6 +188,8 @@ jobs:
         with:
           name: stela-app
           path: app
+          run-id: ${{ inputs.app_run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Unpack Stela.app
         run: |
@@ -238,6 +264,8 @@ jobs:
 
   cli:
     needs: [version, efi]
+    # A skipped app job upstream would skip this job as well.
+    if: ${{ !cancelled() && needs.efi.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -249,7 +277,7 @@ jobs:
           - os: windows-2025
             platform: windows-x86_64
             targets: x86_64-pc-windows-msvc
-          - os: macos-26
+          - os: macos-15-intel
             platform: macos-universal
             targets: aarch64-apple-darwin x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
@@ -359,6 +387,8 @@ jobs:
 
   release:
     needs: [version, cli]
+    # A run by hand keeps the archives as artifacts only.
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
