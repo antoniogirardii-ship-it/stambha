@@ -4012,6 +4012,19 @@ fn start_devices(
             );
             #[cfg(feature = "nvk")]
             stela_drivers::gpu::metal::capabilities::set_ordered_blends(options.gpu_order_blends);
+            #[cfg(feature = "nvk")]
+            stela_drivers::gpu::metal::command_buffer::render::set_instance_splits(
+                !options.gpu_old_attachment_order,
+            );
+            output::arguments(format_args!(
+                "GPU ATTACHMENT ORDER {} ({})\n",
+                if options.gpu_old_attachment_order {
+                    "old: a storage access follows the blend unit by a by-region barrier"
+                } else {
+                    "split: a storage access follows the blend unit through the stored image"
+                },
+                stela_boot_core::options::GPU_OLD_ATTACHMENT_ORDER
+            ));
             if options.gpu_order_blends {
                 output::arguments(format_args!(
                     "GPU BLENDS ordered with barriers ({})\n",

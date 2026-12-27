@@ -209,6 +209,7 @@ impl ParseState<'_> {
             SINGLE_USER => options.single_user = true,
             SCANOUT_MIRROR => options.scanout_mirror = true,
             GPU_ORDER_BLENDS => options.gpu_order_blends = true,
+            GPU_OLD_ATTACHMENT_ORDER => options.gpu_old_attachment_order = true,
             GPU_STRICT_FAMILIES => options.gpu_strict_families = true,
             BLUETOOTH_MOUSE_GUEST => options.bluetooth_mouse_guest = true,
             BLUETOOTH_RELEND => options.bluetooth_relend = true,

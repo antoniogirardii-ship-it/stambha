@@ -354,9 +354,11 @@ enum AttachmentPath {
 }
 
 /// Orders the blend unit's and the load and store operations' accesses of
-/// attachments against fragment functions' storage accesses of them, each
-/// pixel's after its earlier ones.
-const ATTACHMENT_PATHS: Barrier = Barrier {
+/// attachments against fragment functions' storage accesses of them. No
+/// by-region flag: a storage access is not a framebuffer-space stage, so
+/// [`Command::RegionBarrier`] would not order it, and a memory barrier is
+/// valid inside the pass instance this layer records.
+pub(crate) const ATTACHMENT_PATHS: Barrier = Barrier {
     src_stages: PipelineStages::FRAGMENT_SHADER.union(PipelineStages::COLOR_ATTACHMENT_OUTPUT),
     src_access: Access::SHADER_WRITE.union(Access::COLOR_ATTACHMENT_WRITE),
     dst_stages: PipelineStages::FRAGMENT_SHADER.union(PipelineStages::COLOR_ATTACHMENT_OUTPUT),
@@ -365,6 +367,31 @@ const ATTACHMENT_PATHS: Barrier = Barrier {
         .union(Access::COLOR_ATTACHMENT_READ)
         .union(Access::COLOR_ATTACHMENT_WRITE),
 };
+
+/// Whether a storage access that follows the blend unit ends the pass
+/// instance and resumes with one that loads the stored image, with memory
+/// barriers (PR #141's ordering), rather than only a by-region barrier as
+/// before it. `--gpu-old-attachment-order` turns it off, to compare.
+static INSTANCE_SPLITS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+/// Sets [`INSTANCE_SPLITS`], before the first pass.
+pub fn set_instance_splits(on: bool) {
+    INSTANCE_SPLITS.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn instance_splits() -> bool {
+    INSTANCE_SPLITS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The barrier between the two attachment paths: a memory barrier, or the
+/// by-region one of the old ordering.
+fn paths_barrier() -> Command {
+    if instance_splits() {
+        Command::Barrier(ATTACHMENT_PATHS)
+    } else {
+        Command::RegionBarrier(ATTACHMENT_PATHS)
+    }
+}
 
 /// The most bytes of imageblock data a pass allocates.
 const MAX_IMAGEBLOCK_MEMORY: u64 = 1 << 30;
@@ -468,6 +495,25 @@ impl CommandBuffer {
         self.recorder
             .push(Command::BeginRendering(rendering(&pass, true, true)));
         self.recorder.resume_statistics(resolver, false)?;
+        // A clear writes the attachment's tile memory, as the blend unit
+        // does; a load leaves the image as it was. A memoryless attachment
+        // is never reloaded, so ending the instance cannot keep its clear.
+        let splits = instance_splits();
+        let attachment_paths = core::array::from_fn(|index| {
+            if !splits {
+                return AttachmentPath::Blend;
+            }
+            let clear = pass.color.get(index).is_some_and(|color| {
+                color.as_ref().is_some_and(|color| {
+                    !color.memoryless && color.load_op == AttachmentLoadOp::Clear
+                })
+            });
+            if clear {
+                AttachmentPath::Blend
+            } else {
+                AttachmentPath::None
+            }
+        });
         let mut state = RenderState {
             pass,
             begins: alloc::vec![begin],
@@ -491,7 +537,7 @@ impl CommandBuffer {
             },
             samples,
             timestamp_resets: Vec::new(),
-            attachment_paths: [AttachmentPath::Blend; MAX_COLOR_ATTACHMENTS],
+            attachment_paths,
             tile: super::tile::TileState::default(),
             tests: super::fragment_tests::TestState::default(),
             depth_range: [0.0, 1.0],
@@ -579,7 +625,7 @@ impl CommandBuffer {
         self.recorder.pause_statistics();
         // The store operations follow the functions' storage writes.
         if state.attachment_paths.contains(&AttachmentPath::Storage) {
-            self.recorder.push(Command::RegionBarrier(ATTACHMENT_PATHS));
+            self.recorder.push(paths_barrier());
         }
         self.recorder.push(Command::EndRendering);
         self.recorder.resume_statistics(resolver, false)?;
@@ -2015,11 +2061,17 @@ impl CommandBuffer {
         end_query(&mut self.recorder, &mut render.visibility);
         self.recorder.pause_statistics();
         // The instance's store operations follow its storage writes, and the
-        // next one's load operations are the blend unit's.
+        // next one's load operations read the stored image. A memory barrier,
+        // not a by-region one: a storage access is not a framebuffer-space
+        // stage.
         if render.attachment_paths.contains(&AttachmentPath::Storage) {
-            self.recorder.push(Command::RegionBarrier(ATTACHMENT_PATHS));
+            self.recorder.push(paths_barrier());
         }
-        render.attachment_paths = [AttachmentPath::Blend; MAX_COLOR_ATTACHMENTS];
+        render.attachment_paths = if instance_splits() {
+            [AttachmentPath::None; MAX_COLOR_ATTACHMENTS]
+        } else {
+            [AttachmentPath::Blend; MAX_COLOR_ATTACHMENTS]
+        };
         self.recorder.push(Command::EndRendering);
         between(&mut self.recorder);
         let index = self.recorder.commands().len();
@@ -2445,22 +2497,97 @@ impl CommandBuffer {
         };
         let storage = storage_attachments(pipeline);
         let blended = blended_attachments(pipeline);
+        self.order_attachment_paths(resolver, storage, blended)
+    }
+
+    /// Orders a draw that accesses the `storage` attachments as storage and
+    /// writes the `blended` ones through the blend unit.
+    ///
+    /// The blend unit writes an attachment's tile memory, which a fragment
+    /// function's storage access does not read: it reads the image. Where one
+    /// path follows the other, the instance ends, storing what the blend unit
+    /// wrote, and resumes with one that loads the stored attachment, so the
+    /// storage access sees it. The instance's load operation itself leaves the
+    /// image as it was, so a storage access follows the pass's own load
+    /// without ending it.
+    ///
+    /// A visibility query the ended instance counts ends with it. The resumed
+    /// instance begins another at the same offset, and a resolve sums the
+    /// queries of one offset, so the split keeps the count.
+    ///
+    /// A linear attachment's storage accesses read a copy, which must follow
+    /// the same instance end: filling it before the split would copy the
+    /// image the blend unit's writes have not reached yet. So the split comes
+    /// first, and only then is the copy placed.
+    ///
+    /// Two storage accesses follow each other in the image, not tile memory,
+    /// but a draw's writes are not visible to the next one without a barrier:
+    /// one orders each storage draw after the storage draw before it. The
+    /// barrier is a memory barrier, not a by-region one: a fragment function's
+    /// storage access is not a framebuffer-space stage, which only by-region
+    /// dependencies order.
+    pub(super) fn order_attachment_paths(
+        &mut self,
+        resolver: &mut dyn Resolver,
+        storage: u32,
+        blended: u32,
+    ) -> Result<()> {
+        let blended = blended & !storage;
+        if !instance_splits() {
+            // The ordering before PR #141: a by-region barrier where the
+            // paths meet, inside the instance.
+            self.place_color_copies(resolver, storage)?;
+            return self.order_paths(
+                storage,
+                blended,
+                crate::metal::capabilities::ordered_blends(),
+            );
+        }
+        let (split, barrier) = {
+            let render = render(&mut self.encoder)?;
+            let mut split = false;
+            let mut barrier = false;
+            for index in 0..MAX_COLOR_ATTACHMENTS {
+                let path = render.attachment_paths[index];
+                if storage & 1 << index != 0 {
+                    match path {
+                        AttachmentPath::Blend => split = true,
+                        AttachmentPath::Storage => barrier = true,
+                        AttachmentPath::None => {}
+                    }
+                } else if blended & 1 << index != 0 && path == AttachmentPath::Storage {
+                    split = true;
+                }
+            }
+            (split, barrier)
+        };
+        // The instance ends whichever paths meet, a visibility query counting
+        // or not: a barrier inside the instance orders the accesses but does
+        // not store the blend unit's tile memory, so the storage access would
+        // still read the image it had before the blend draw.
+        if split {
+            self.outside_pass(resolver, |recorder| {
+                recorder.push(Command::Barrier(ATTACHMENT_PATHS));
+            })?;
+        }
         self.place_color_copies(resolver, storage)?;
-        self.order_attachment_paths(storage, blended)
+        let render = render(&mut self.encoder)?;
+        if !split && barrier {
+            self.recorder.push(Command::Barrier(ATTACHMENT_PATHS));
+        }
+        for (index, path) in render.attachment_paths.iter_mut().enumerate() {
+            if storage & 1 << index != 0 {
+                *path = AttachmentPath::Storage;
+            } else if blended & 1 << index != 0 && *path == AttachmentPath::None {
+                *path = AttachmentPath::Blend;
+            }
+        }
+        Ok(())
     }
 
-    /// Orders a draw that accesses the `storage` attachments as storage
-    /// and writes the `blended` ones through the blend unit.
-    pub(super) fn order_attachment_paths(&mut self, storage: u32, blended: u32) -> Result<()> {
-        self.order_paths(
-            storage,
-            blended,
-            crate::metal::capabilities::ordered_blends(),
-        )
-    }
-
-    /// [`Self::order_attachment_paths`], with a barrier between two draws of
-    /// the storage path too if `every`: not left to their interlock.
+    /// The ordering before PR #141, inside the instance, with a barrier
+    /// between two draws of the storage path too if `every`: not left to
+    /// their interlock.
     pub(super) fn order_paths(&mut self, storage: u32, blended: u32, every: bool) -> Result<()> {
         let render = render(&mut self.encoder)?;
         let blended = blended & !storage;

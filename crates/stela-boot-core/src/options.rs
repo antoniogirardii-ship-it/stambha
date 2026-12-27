@@ -403,6 +403,12 @@ pub const GPU_ASPM: &str = "--gpu-aspm";
 /// It tells whether the interlock leaves the dark corners of issue #138, and
 /// costs GPU time in every blended draw, so it is off unless written.
 pub const GPU_ORDER_BLENDS: &str = "--gpu-order-blends";
+/// Orders a fragment function's storage access of an attachment after the
+/// blend unit's writes as before PR #141, with a by-region barrier inside
+/// the pass instance, rather than ending the instance and resuming with one
+/// that loads the stored image (`--gpu-old-attachment-order`): to compare
+/// the two on the same build. [`GPU_ORDER_BLENDS`] acts with it alone.
+pub const GPU_OLD_ATTACHMENT_ORDER: &str = "--gpu-old-attachment-order";
 
 /// Keeps a GPU without multisampled storage images (Intel's, under ANV)
 /// out of Metal's Apple4 family, as before test 6
@@ -879,6 +885,8 @@ pub struct System {
     /// Order draws that read one attachment through storage with barriers
     /// ([`GPU_ORDER_BLENDS`]).
     pub gpu_order_blends: bool,
+    /// The attachment ordering before PR #141 ([`GPU_OLD_ATTACHMENT_ORDER`]).
+    pub gpu_old_attachment_order: bool,
     /// Keep a GPU without multisampled storage images out of Apple4
     /// ([`GPU_STRICT_FAMILIES`]).
     pub gpu_strict_families: bool,
@@ -1265,6 +1273,7 @@ impl Default for System {
             bundle_repair: false,
             scanout_mirror: false,
             gpu_order_blends: false,
+            gpu_old_attachment_order: false,
             gpu_strict_families: false,
             bluetooth_mouse_guest: false,
             bluetooth_relend: false,
@@ -1969,6 +1978,7 @@ impl fmt::Display for System {
         line.flag(boot_selection::BUNDLE_REPAIR_OPTION, self.bundle_repair)?;
         line.flag(SCANOUT_MIRROR, self.scanout_mirror)?;
         line.flag(GPU_ORDER_BLENDS, self.gpu_order_blends)?;
+        line.flag(GPU_OLD_ATTACHMENT_ORDER, self.gpu_old_attachment_order)?;
         line.flag(GPU_STRICT_FAMILIES, self.gpu_strict_families)?;
         line.flag(BLUETOOTH_MOUSE_GUEST, self.bluetooth_mouse_guest)?;
         line.flag(BLUETOOTH_RELEND, self.bluetooth_relend)?;
