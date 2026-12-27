@@ -2219,7 +2219,6 @@ impl<B: Backend, C: Compiler + 'static> SharedService<B, C> {
         }
     }
 
-    /// Runs `call` on the service in a turn of its own.
     /// [`Self::call`], unless another call holds the service now.
     fn try_call<R>(&self, call: impl FnOnce(&mut Service<B, C>) -> R) -> Option<R> {
         let mut turn = self.try_turn()?;
@@ -2233,6 +2232,7 @@ impl<B: Backend, C: Compiler + 'static> SharedService<B, C> {
         Some(result.expect("the platform runs what it is given"))
     }
 
+    /// Runs `call` on the service in a turn of its own.
     fn call<R>(&self, call: impl FnOnce(&mut Service<B, C>) -> R) -> R {
         let mut turn = self.turn();
         turn.catch_up();
