@@ -32,6 +32,7 @@ mod chain_control;
 mod churn;
 mod clock;
 mod code_cache;
+pub mod code_keep;
 mod code_slots;
 mod compilation;
 mod compression;
@@ -966,6 +967,12 @@ pub struct Machine<H: Host, D: Devices> {
     /// Advances when installed code is discarded or invalidated: the jump
     /// cache's entries name it.
     code_generation: u64,
+    /// The board's kept invalidations ([`board::Code::kept`]) this PE last
+    /// emptied its caches of guest bytes at ([`code_keep`]).
+    code_kept: u64,
+    /// Whether it published a block since it last read its mail
+    /// ([`code_keep`]).
+    placed: bool,
     /// The block key of each page a fetch translated, by context: the ITLB
     /// `ChainControl::itlb` names, which lookup dispatchers translate
     /// their targets through.
@@ -1175,7 +1182,7 @@ pub struct Machine<H: Host, D: Devices> {
     forwarded_power: Vec<ProcessorChange>,
     /// Instruction-cache maintenance other PEs broadcast while this one
     /// waited mid-instruction, applied at its next mail read.
-    deferred_code: Vec<Option<u64>>,
+    deferred_code: Vec<parallel::Maintenance>,
     /// The latest serial of the maintenance this PE posted to each other PE
     /// and has not yet seen applied, which its next DSB waits for.
     posted: Vec<(usize, u64)>,
@@ -1558,6 +1565,8 @@ impl<H: Host, D: Devices> Machine<H, D> {
             table_generation: 1,
             lookup_dispatchers: Default::default(),
             code_generation: 1,
+            code_kept: 0,
+            placed: false,
             itlb: chain::LookupTable::itlb_with(itlb_entries),
             itlb_ghosts: Vec::new(),
             landing_admitted: false,

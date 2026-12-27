@@ -619,6 +619,13 @@ pub const DISPLAY_FLIP_WAIT: &str = "--display-flip-wait";
 /// The inline AES-XTS of the guest's disk runs on the processor's AES instructions rather than in software (`--aes-hw`): see [`System::aes_hw`].
 pub const AES_HW: &str = "--aes-hw";
 
+/// A whole instruction cache invalidation (IC IALLU, IC IALLUIS) keeps the
+/// compiled blocks and checks each page's against its bytes before they run
+/// again, rather than forgetting every block and compiling them all again
+/// (`--code-keep`, `machine::engine::code_keep`). Off unless given, for an
+/// A/B.
+pub const CODE_KEEP: &str = "--code-keep";
+
 /// Reads the rest of a translation pack read on demand into memory in the
 /// background once the guest runs (`--pack-preload on|off`, off unless
 /// given): large sequential reads of the USB on idle time, never ahead of a
@@ -1083,6 +1090,8 @@ pub struct System {
     pub display_flip_wait: bool,
     /// Run the guest disk's inline encryption on the processor's AES instructions ([`AES_HW`]).
     pub aes_hw: bool,
+    /// Keep compiled code through whole invalidations ([`CODE_KEEP`]).
+    pub code_keep: bool,
     /// Preload the translation pack in the background ([`PACK_PRELOAD`]):
     /// `None` unless given, which does not preload ([`Self::pack_preload`]).
     pub pack_preload: Option<bool>,
@@ -1313,6 +1322,7 @@ impl Default for System {
             gpu_retire_try: false,
             display_flip_wait: false,
             aes_hw: false,
+            code_keep: false,
             pack_preload: None,
             host_cursor: None,
             store_esp: false,
@@ -2066,6 +2076,7 @@ impl fmt::Display for System {
         line.flag(GPU_RETIRE_TRY, self.gpu_retire_try)?;
         line.flag(DISPLAY_FLIP_WAIT, self.display_flip_wait)?;
         line.flag(AES_HW, self.aes_hw)?;
+        line.flag(CODE_KEEP, self.code_keep)?;
         line.value(
             PACK_PRELOAD,
             self.pack_preload.map(|on| if on { "on" } else { "off" }),

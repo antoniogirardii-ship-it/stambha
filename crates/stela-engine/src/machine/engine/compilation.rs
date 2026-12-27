@@ -39,7 +39,9 @@ fn insert_target(
         .get(&code.blocks, pc, block.physical, block.variant)
         == Some(index);
     let mut cache = code.cache_at(site);
-    if !indexed {
+    // Under the table's lock: a kept invalidation advances its count, then
+    // empties the table under it ([`super::code_keep`]).
+    if !indexed || !code.current(index) {
         cache.targets_raced += 1;
         return false;
     }
@@ -77,6 +79,7 @@ pub(super) fn grow_table(
 impl<H: Host, D: Devices> Machine<H, D> {
     pub(super) fn fetch_block(&mut self, pc: u64, single: bool) -> Result<Fetched, Stop> {
         self.linked_at_install = None;
+        self.note_kept();
         let (context, context_id) = self.fetch_variant(single);
         // The numbers of the fetch's variant in either page guard, for every
         // page the fetch takes ([`Self::numbered_page_variant`]).
@@ -199,7 +202,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
         }
         let mut indexed = variant_id
             .or_else(|| self.known_variant(variant))
-            .and_then(|id| self.code.find(pc, physical, id));
+            .and_then(|id| self.find_current(pc, physical, id));
         // Another address of the frame holds the block's code already: an
         // alias runs it ([`super::share_aliases`]).
         if indexed.is_none()
@@ -1781,6 +1784,11 @@ impl<H: Host, D: Devices> Machine<H, D> {
         };
         let shared = Arc::clone(&self.code);
         shared.blocks.fill(slot, block);
+        shared
+            .blocks
+            .record(slot)
+            .restamp(code_keep::stamp(self.code_kept));
+        self.placed = true;
         // The slot is this PE's until published: its rows go in first.
         shared
             .blocks
@@ -1793,8 +1801,10 @@ impl<H: Host, D: Devices> Machine<H, D> {
         // A tier-2 block takes a tier-1 block's place instead ([`super::tier2`]):
         // the index replaces it below, and detaches it. It loses only to
         // another tier-2 block, or to an HLE composite ([`super::hle`]),
-        // which nothing of tier 2 replaces.
+        // which nothing of tier 2 replaces. One of bytes from before a kept
+        // invalidation gives way ([`super::code_keep`]).
         if let Some(held) = cache.index.get(&shared.blocks, pc, physical, id)
+            && shared.current(held)
             && !(self.installing_tier2
                 && !shared.blocks[held].tier2
                 && shared.blocks[held].hle.is_none())

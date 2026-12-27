@@ -121,24 +121,27 @@ impl<H: Host, D: Devices> Machine<H, D> {
                 let step = STALE_STEP.min(STALE_CHECKS - report.blocks);
                 for (cursor, index) in pages.sweep(last.or(self.stale_cursor), step) {
                     let block = &self.code.blocks[index];
-                    checks.push((
-                        cursor,
-                        StaleBlock {
-                            pc: block.pc,
-                            physical: block.physical,
-                            code: block.code.0,
-                            source_bytes: block.source_bytes(),
-                            source_hash: block.source_hash,
-                            installer: block.installer,
-                        },
-                    ));
+                    // A block a kept invalidation left unchecked runs only
+                    // after its check ([`code_keep`]).
+                    let check = self.code.current(index).then(|| StaleBlock {
+                        pc: block.pc,
+                        physical: block.physical,
+                        code: block.code.0,
+                        source_bytes: block.source_bytes(),
+                        source_hash: block.source_hash,
+                        installer: block.installer,
+                    });
+                    checks.push((cursor, check));
                 }
             }
             if checks.is_empty() {
                 break;
             }
             for &(cursor, block) in &checks {
-                self.check_stale(&mut report, &mut bytes, block);
+                match block {
+                    Some(block) => self.check_stale(&mut report, &mut bytes, block),
+                    None => report.blocks += 1,
+                }
                 last = Some(cursor);
             }
         }
@@ -1701,19 +1704,24 @@ impl<H: Host, D: Devices> Machine<H, D> {
     /// What the board's machines share: every index entry and block table
     /// entry goes, so no fetch, lookup or jump cache entry reaches a block
     /// installed before; their code goes as the ring reaches its parts.
-    fn forget_shared_code(&mut self) {
+    pub(super) fn forget_shared_code(&mut self) {
         let mut pages = self.code.every_page(board::LockSite::Discard);
         pages.clear();
         self.code.cache_at(board::LockSite::Discard).targets.clear();
         drop(pages);
         self.code.epoch.fetch_add(1, Ordering::AcqRel);
+        // A paired frame returns into its block without a lookup.
+        self.code.blocks.advance_epoch();
     }
 
     /// What jump cache entries are valid in: this machine's code
-    /// generation and the board's epoch ([`Self::forget_shared_code`]).
+    /// generation, the board's epoch ([`Self::forget_shared_code`]) and its
+    /// kept invalidations ([`code_keep`]).
     pub(super) fn jump_generation(&self) -> u64 {
+        let forgotten = self.code.epoch.load(Ordering::Acquire);
+        let kept = self.code.kept.load(Ordering::Acquire);
         self.code_generation
-            .wrapping_add(self.code.epoch.load(Ordering::Acquire) << 40)
+            .wrapping_add(forgotten.wrapping_add(kept) << 40)
     }
 
     /// Forget the blocks and leaves whose code lies in `range`, which the
@@ -1740,7 +1748,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
 
     /// Cut every chained exit of the blocks in `slots`, which leave the
     /// index: under the board's lock.
-    fn unlink_sources(&mut self, slots: &[usize]) {
+    pub(super) fn unlink_sources(&mut self, slots: &[usize]) {
         let code = Arc::clone(&self.code);
         for &source in slots {
             let record = code.blocks.record(source);

@@ -394,7 +394,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
         let variant = self.page_variant(variant, physical);
         let indexed = self
             .known_variant(variant)
-            .and_then(|id| self.code.find(pc, physical, id));
+            .and_then(|id| self.find_current(pc, physical, id));
         let index = match indexed {
             Some(index) => index,
             None => match self.compile(pc, physical, variant)? {

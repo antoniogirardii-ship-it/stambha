@@ -1675,6 +1675,15 @@ fn display_flip_wait_round_trips_and_is_off_unless_written() {
 }
 
 #[test]
+fn code_keep_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.code_keep);
+    let on = round_trip(&format!("--system {CODE_KEEP}"));
+    assert!(on.code_keep);
+    assert!(on.to_string().contains(CODE_KEEP));
+}
+
+#[test]
 fn aes_hw_round_trips_and_is_off_unless_written() {
     let plain = round_trip("--system");
     assert!(!plain.aes_hw);

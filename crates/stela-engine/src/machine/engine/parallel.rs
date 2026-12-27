@@ -361,6 +361,10 @@ pub(super) enum Maintenance {
     TlbAll,
     /// IC IVAU of the page holding this physical address, or IC IALLUIS.
     Code(Option<u64>),
+    /// IC IALLUIS of a PE that kept the board's code
+    /// ([`super::code_keep`]): the board is done, and each PE's own caches
+    /// go.
+    CodeKept,
     /// A CPU power change, which pauses or resumes the PE it reaches and
     /// which every machine's record of the board's CPU power takes.
     Power(super::ProcessorChange),
@@ -442,6 +446,14 @@ impl Mail {
                 if page.is_some() && held(pages, &self.maintenance) >= MAIL_SCOPES {
                     self.maintenance.retain(|posted| !pages(posted));
                     self.maintenance.push(Maintenance::Code(None));
+                    return;
+                }
+            }
+            Maintenance::CodeKept => {
+                let covered = |posted: &Maintenance| {
+                    matches!(posted, Maintenance::Code(None) | Maintenance::CodeKept)
+                };
+                if self.maintenance.iter().any(covered) {
                     return;
                 }
             }
@@ -2222,8 +2234,8 @@ impl<H: Host, D: Devices> Machine<H, D> {
             } else if hub.stopped.load(Ordering::SeqCst) {
                 self.park(&hub)?;
             }
-            for page in core::mem::take(&mut self.deferred_code) {
-                self.maintain(Maintenance::Code(page))?;
+            for maintenance in core::mem::take(&mut self.deferred_code) {
+                self.maintain(maintenance)?;
             }
             let epoch = hub.lines_epoch(self.current);
             if epoch != self.lines_epoch {
@@ -2249,6 +2261,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
             for maintenance in &mail.maintenance {
                 self.maintain(*maintenance)?;
             }
+            self.placed = false;
             hub.acknowledge(self.current, mail.serial);
             let returned = core::mem::take(&mut self.mail_returned);
             if posted != 0 && read != 0 {
@@ -2642,7 +2655,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
     }
 
     /// Maintenance another PE broadcast, reached from this PE's context.
-    fn maintain(&mut self, maintenance: Maintenance) -> Step {
+    pub(super) fn maintain(&mut self, maintenance: Maintenance) -> Step {
         match maintenance {
             Maintenance::Tlb(scope) => {
                 self.applying_mail = true;
@@ -2664,7 +2677,15 @@ impl<H: Host, D: Devices> Machine<H, D> {
                 self.host.code_invalidated(Some(physical));
             }
             Maintenance::Code(None) => {
-                self.discard_code(Discard::Maintenance);
+                if self.keeps_code() {
+                    self.keep_posted_code();
+                } else {
+                    self.discard_code(Discard::Maintenance);
+                }
+                self.host.code_invalidated(None);
+            }
+            Maintenance::CodeKept => {
+                self.catch_up_kept();
                 self.host.code_invalidated(None);
             }
             Maintenance::Power(change) => {
@@ -2790,7 +2811,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
             for maintenance in &self.outgoing {
                 let kind = match maintenance {
                     Maintenance::Tlb(_) | Maintenance::TlbAll => BroadcastKind::Tlb,
-                    Maintenance::Code(_) => BroadcastKind::Code,
+                    Maintenance::Code(_) | Maintenance::CodeKept => BroadcastKind::Code,
                     Maintenance::Power(_) => BroadcastKind::Power,
                 };
                 if let Some(active) = slot.begin(kind, started, posted) {
@@ -3012,7 +3033,9 @@ impl<H: Host, D: Devices> Machine<H, D> {
                 // The instruction this PE waits in may still name its
                 // block: its code goes at the next mail read, before the PE
                 // fetches again.
-                Maintenance::Code(page) => self.deferred_code.push(page),
+                Maintenance::Code(_) | Maintenance::CodeKept => {
+                    self.deferred_code.push(maintenance);
+                }
                 _ => applied = applied.and(self.maintain(maintenance)),
             }
         }

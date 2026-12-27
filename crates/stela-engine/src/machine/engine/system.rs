@@ -898,9 +898,15 @@ impl<H: Host, D: Devices> Machine<H, D> {
                 self.mirrors.open_code_page(address);
             }
             Code::All => {
-                self.discard_code(Discard::Maintenance);
+                let posted = if self.keeps_code() {
+                    self.keep_code();
+                    super::parallel::Maintenance::CodeKept
+                } else {
+                    self.discard_code(Discard::Maintenance);
+                    super::parallel::Maintenance::Code(None)
+                };
                 self.host.code_invalidated(None);
-                self.post(super::parallel::Maintenance::Code(None));
+                self.post(posted);
             }
         }
         // The state the accessor changed before refusing is resynchronized

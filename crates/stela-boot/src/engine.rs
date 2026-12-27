@@ -1448,6 +1448,17 @@ fn run_machine<H: Host>(
              when no other call holds it\n"
         ));
     }
+    if options.code_keep {
+        output::arguments(format_args!(
+            "CODE KEEP on (--code-keep): a whole instruction cache invalidation keeps the \
+             compiled code and checks each page's bytes before it runs again{}\n",
+            if options.share_aliases() {
+                "; off with --share-aliases on"
+            } else {
+                ""
+            }
+        ));
+    }
     if options.aes_hw {
         output::arguments(format_args!(
             "{}",
@@ -1958,6 +1969,7 @@ pub(crate) fn tier2_options(
     stela_drivers::gpu::metal::service::set_retire_try(options.gpu_retire_try);
     gpu::display::set_flip_wait(options.display_flip_wait);
     stela_soc::inline_key::hw::set(options.aes_hw);
+    stela_engine::machine::engine::code_keep::set_code_keep(options.code_keep);
     options
         .tier2_runs()
         .then(|| stela_engine::machine::engine::tier2::Tier2Options::on(options.tier2_check))

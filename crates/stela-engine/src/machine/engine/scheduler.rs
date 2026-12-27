@@ -965,6 +965,12 @@ impl<H: Host, D: Devices> Machine<H, D> {
             self.direct_exit = Some((index, record.incarnation(), next_pc, word));
             return false;
         };
+        // Bytes from before a kept invalidation: the target's fetch checks
+        // them, then links ([`super::code_keep`]).
+        if !code.chains(index, target) {
+            self.direct_exit = Some((index, record.incarnation(), next_pc, word));
+            return false;
+        }
         let exit = block.successors[position];
         // Shared code runs at every alias's page: it cannot chain directly
         // into non-shared code (such as a region, PAC, system, or HLE block),

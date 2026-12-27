@@ -2958,15 +2958,16 @@ impl Heartbeat {
             ));
             self.balance_when_held(&pe_clocks, elapsed, tsc_hz, package_milliwatts, gpu_clock);
             output::arguments(format_args!("{fetches}\n"));
-            let mut cache = None;
+            let (mut cache, mut kept) = (None, None);
             if let Some(board) = machine.devices.hub().code_report() {
                 code.push_str(&board_code(&board, &self.board, tsc_hz));
                 cache = Some(code_cache(&board, &self.board, per_pe[0].live_blocks));
+                kept = (board.keep != Default::default()).then(|| code_keep(&board.keep));
                 self.board = board;
             }
             output::arguments(format_args!("{code}\n"));
-            if let Some(cache) = cache {
-                output::arguments(format_args!("{cache}\n"));
+            for line in [cache, kept].into_iter().flatten() {
+                output::arguments(format_args!("{line}\n"));
             }
             output::arguments(format_args!("{device_work}\n"));
             output::arguments(format_args!("{lookups}\n"));
@@ -3221,6 +3222,24 @@ impl Heartbeat {
         ));
         self.retired = retired;
     }
+}
+
+/// `PES CODE KEEP`: what whole invalidations that kept the code came to over
+/// the run (`--code-keep`): how many, the pages checked since, the blocks
+/// the checks kept and dropped, and the microseconds each part took, summed
+/// over the PEs.
+fn code_keep(keep: &stela_engine::machine::engine::code_keep::KeepCounts) -> String {
+    // The guest's counter, 24 MHz.
+    let us = |ticks: u64| ticks / 24;
+    format!(
+        "PES CODE KEEP invalidations={} us={} pages={} pages_us={} kept={} dropped={}",
+        keep.invalidations,
+        us(keep.ticks),
+        keep.pages,
+        us(keep.page_ticks),
+        keep.kept,
+        keep.dropped,
+    )
 }
 
 /// The board's code cache since `was`, holding `blocks`, in the plain terms

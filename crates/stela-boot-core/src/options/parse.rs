@@ -127,6 +127,7 @@ impl ParseState<'_> {
             GPU_RETIRE_TRY => options.gpu_retire_try = true,
             DISPLAY_FLIP_WAIT => options.display_flip_wait = true,
             AES_HW => options.aes_hw = true,
+            CODE_KEEP => options.code_keep = true,
             PACK_PRELOAD => {
                 let on = match value().ok_or(Error::PackPreload)? {
                     "on" => true,

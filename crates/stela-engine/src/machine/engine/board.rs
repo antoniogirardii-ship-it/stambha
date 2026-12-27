@@ -41,7 +41,7 @@ use crate::platform::sync::{Mutex, MutexGuard};
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
 use stela_compiler::x86_64::chain::{self, LookupTable, TableReader};
 
@@ -196,6 +196,11 @@ pub(super) struct Code {
     /// On a line of its own, as every fetch reads it: which also puts the
     /// `Arc`'s counts, which clones write, on a line of their own.
     pub(super) epoch: Padded<AtomicU64>,
+    /// Advanced by a whole invalidation that keeps the blocks: none is
+    /// current until its bytes were checked ([`super::code_keep`]). On a
+    /// line of its own: every engine fetch reads it.
+    pub(super) kept: Padded<AtomicU64>,
+    pub(super) keep: super::code_keep::Keep,
     pub(super) events: Events,
     /// The ghosts of blocks that left the index ([`super::churn`]): written
     /// under the lock, read by compiles without it.
@@ -670,6 +675,8 @@ pub struct CodeReport {
     /// Times its machines forgot every block at once ([`Code::epoch`]):
     /// each leaves the whole window to be compiled again.
     pub flushes: u64,
+    /// Whole invalidations that kept the code ([`super::code_keep`]).
+    pub keep: super::code_keep::KeepCounts,
 }
 
 /// What [`CodeReport::targets`] counts.
@@ -822,6 +829,8 @@ impl Code {
             ghosts: super::churn::Churn::new(slots),
             arena: window.map(Arena::new),
             epoch: Padded(AtomicU64::new(0)),
+            kept: Padded(AtomicU64::new(0)),
+            keep: Default::default(),
             events: Events::default(),
             retiring: Mutex::new(None),
             retire_pending: AtomicBool::new(false),
@@ -904,6 +913,20 @@ impl Code {
         }
     }
 
+    /// Whether block `slot`'s bytes are known good since the last kept
+    /// invalidation ([`super::code_keep`]). Always, on a board that had none.
+    pub(super) fn current(&self, slot: usize) -> bool {
+        self.blocks.record(slot).stamp()
+            == super::code_keep::stamp(self.kept.load(Ordering::Acquire))
+    }
+
+    /// Whether block `source` may chain into `target`, of its page: once
+    /// `source` is current, so is what it chains into.
+    pub(super) fn chains(&self, source: usize, target: usize) -> bool {
+        self.blocks.record(source).stamp() == self.blocks.record(target).stamp()
+            || self.current(target)
+    }
+
     /// The pages the block index holds, without the lock.
     pub(super) fn indexed_pages(&self) -> usize {
         self.finder.pages()
@@ -970,6 +993,7 @@ impl Code {
                 .map_or([0; 4], |arena| arena.ring.outs()),
             rebases: self.rebases.counts(),
             flushes: self.epoch.load(Ordering::Relaxed),
+            keep: self.keep.counts(),
         }
     }
 
@@ -1113,7 +1137,10 @@ pub(super) struct Record {
     lost: AtomicBool,
     /// Jump cache hits that found no block table entry of it and went for
     /// the lock to add one ([`Self::remember`]).
-    remembers: AtomicU32,
+    remembers: AtomicU16,
+    /// The count of kept invalidations its bytes are known good for
+    /// ([`super::code_keep`]).
+    stamp: AtomicU16,
     /// Engine fetches that found it since its install, up to two, while
     /// step timing counts them ([`Self::fetched`]).
     fetches: AtomicU8,
@@ -1138,7 +1165,8 @@ impl Default for Record {
             second: AtomicU64::new(0),
             second_target: AtomicU64::new(0),
             lost: AtomicBool::new(false),
-            remembers: AtomicU32::new(0),
+            remembers: AtomicU16::new(0),
+            stamp: AtomicU16::new(0),
             fetches: AtomicU8::new(0),
             recovery: Mutex::new(None),
         }
@@ -1329,12 +1357,25 @@ impl Record {
         self.lost.store(true, Ordering::Release);
     }
 
+    /// The kept invalidation its bytes are known good for.
+    pub(super) fn stamp(&self) -> u16 {
+        self.stamp.load(Ordering::Acquire)
+    }
+
+    /// Its bytes are known good for `stamp`: by its installer before it is
+    /// published, or under its page's lock. Its block table entry went with
+    /// the invalidation, so its inserts start over ([`Self::remember`]).
+    pub(super) fn restamp(&self, stamp: u16) {
+        self.remembers.store(0, Ordering::Relaxed);
+        self.stamp.store(stamp, Ordering::Release);
+    }
+
     /// A fetch found the block without a block table entry and would add
     /// one: whether this attempt is due. The first [`REMEMBERS_FREE`] are;
     /// after that one in [`REMEMBER_EVERY`], so an entry other inserts keep
     /// displacing from its set costs the lock a bounded share of its hits.
     pub(super) fn remember(&self) -> bool {
-        let tries = self.remembers.fetch_add(1, Ordering::Relaxed);
+        let tries = u32::from(self.remembers.fetch_add(1, Ordering::Relaxed));
         tries < REMEMBERS_FREE || tries.is_multiple_of(REMEMBER_EVERY)
     }
 }
