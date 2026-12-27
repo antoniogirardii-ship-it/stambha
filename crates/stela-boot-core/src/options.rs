@@ -179,6 +179,12 @@ pub const NO_BLUETOOTH_LEND: &str = "--no-bluetooth-lend";
 /// Keeps every Intel Wi-Fi card but the AX211 at 8086:51f1 on the path it
 /// had, where every boot takes PR #48's bring-up on each CNVi function.
 pub const NO_INTEL_WIFI_WIDE: &str = "--no-intel-wifi-wide";
+/// Sets up the Bluetooth of an Intel Wireless 3165 or 7265 (USB 8087:0a2a),
+/// a legacy ROM chip whose setup is new, so it stays off without this.
+pub const INTEL_BLUETOOTH_ROM: &str = "--intel-bluetooth-rom";
+/// Starts the Wi-Fi of an Intel Wireless-AC 3165 (PCI 8086:3165 and 3166),
+/// whose driver is new, so it stays off without this.
+pub const INTEL_WIFI_7000: &str = "--intel-wifi-7000";
 /// The ESP file `--wifi` reads its key from without `--wifi-key`.
 pub const DEFAULT_WIFI_KEY: &str = "\\EFI\\stela\\wifi.key";
 /// The saved networks a boot with `--wifi` also joins when its network is
@@ -390,6 +396,13 @@ impl AsusMode {
 /// what the firmware set, except on the PCs [`GpuAspm::off_by_default`]
 /// names, where `firmware` keeps it.
 pub const GPU_ASPM: &str = "--gpu-aspm";
+
+/// Puts a barrier between two draws of one pass that both read the same
+/// color attachment through storage (`--gpu-order-blends`), where they
+/// otherwise follow each other through the fragment shader interlock alone.
+/// It tells whether the interlock leaves the dark corners of issue #138, and
+/// costs GPU time in every blended draw, so it is off unless written.
+pub const GPU_ORDER_BLENDS: &str = "--gpu-order-blends";
 
 /// Keeps a GPU without multisampled storage images (Intel's, under ANV)
 /// out of Metal's Apple4 family, as before test 6
@@ -846,6 +859,9 @@ pub struct System {
     /// Keep the newest presented frame in host memory for a debugger to read:
     /// a passed-through GPU's picture otherwise leaves only through its port.
     pub scanout_mirror: bool,
+    /// Order draws that read one attachment through storage with barriers
+    /// ([`GPU_ORDER_BLENDS`]).
+    pub gpu_order_blends: bool,
     /// Keep a GPU without multisampled storage images out of Apple4
     /// ([`GPU_STRICT_FAMILIES`]).
     pub gpu_strict_families: bool,
@@ -1125,6 +1141,13 @@ pub struct System {
     /// Keep the wide bring-up off ([`NO_INTEL_WIFI_WIDE`]), where every
     /// boot takes it by default ([`System::apply_feature_defaults`]).
     pub no_intel_wifi_wide: bool,
+    /// Patch and start an Intel legacy ROM Bluetooth controller
+    /// ([`INTEL_BLUETOOTH_ROM`], `stela_drivers`' `bluetooth::intel::rom`).
+    /// Off unless given.
+    pub intel_bluetooth_rom: bool,
+    /// Start the Wi-Fi of an Intel Wireless-AC 3165 ([`INTEL_WIFI_7000`],
+    /// `stela_drivers`' `net::wifi::intel::gen1`). Off unless given.
+    pub intel_wifi_7000: bool,
     /// The machine's ECID for a bundle built from the Preboot volume
     /// (`--ecid HEX`, nonzero).
     pub ecid: Option<u64>,
@@ -1218,6 +1241,7 @@ impl Default for System {
             single_user: false,
             bundle_repair: false,
             scanout_mirror: false,
+            gpu_order_blends: false,
             gpu_strict_families: false,
             intel_ccs: false,
             nvme_apst_off: false,
@@ -1305,6 +1329,8 @@ impl Default for System {
             panel_backlight: false,
             intel_wifi_wide: false,
             no_intel_wifi_wide: false,
+            intel_bluetooth_rom: false,
+            intel_wifi_7000: false,
             ecid: None,
             network_check: None,
             audio_check: None,
@@ -1916,6 +1942,7 @@ impl fmt::Display for System {
         line.flag(SINGLE_USER, self.single_user)?;
         line.flag(boot_selection::BUNDLE_REPAIR_OPTION, self.bundle_repair)?;
         line.flag(SCANOUT_MIRROR, self.scanout_mirror)?;
+        line.flag(GPU_ORDER_BLENDS, self.gpu_order_blends)?;
         line.flag(GPU_STRICT_FAMILIES, self.gpu_strict_families)?;
         line.flag(INTEL_CCS, self.intel_ccs)?;
         line.flag(NVME_APST_OFF, self.nvme_apst_off)?;
@@ -2067,6 +2094,8 @@ impl fmt::Display for System {
         line.flag("--panel-backlight", self.panel_backlight)?;
         line.flag("--intel-wifi-wide", self.intel_wifi_wide)?;
         line.flag(NO_INTEL_WIFI_WIDE, self.no_intel_wifi_wide)?;
+        line.flag(INTEL_BLUETOOTH_ROM, self.intel_bluetooth_rom)?;
+        line.flag(INTEL_WIFI_7000, self.intel_wifi_7000)?;
         line.flag("--monitor-trace", self.monitor_trace)?;
         line.flag("--display-trace", self.display_trace)?;
         line.value("--network-check", self.network_check.as_deref())?;

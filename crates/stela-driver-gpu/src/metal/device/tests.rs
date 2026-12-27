@@ -3501,6 +3501,78 @@ fn framebuffer_reads_of_a_linear_attachment_run_on_its_copy() {
     assert_eq!((order.as_str(), pairs.len()), ("be", 0));
 }
 
+/// A texture made with unknown usage admits every use its format supports,
+/// rendering and framebuffer reads among them: a pipeline that accesses it as
+/// storage draws into it, its raw texels or, where they are a buffer's rows,
+/// its copy. The pass once gave such an attachment neither, and Weather's
+/// command buffer that draws the Moon was refused whole, which left the Moon
+/// card black (#139).
+#[test]
+fn framebuffer_reads_reach_an_attachment_of_unknown_usage() {
+    let mut device = device();
+    assert!(device.capabilities().framebuffer_reads);
+    let shared = options(StorageMode::Shared);
+    let mut descriptor = texture(PixelFormat::Rgba8Unorm, TextureUsage::EMPTY);
+    descriptor.width = 64;
+    descriptor.height = 32;
+    descriptor.options = options(StorageMode::Private);
+    let optimal = device.new_texture(&descriptor).unwrap();
+    let buffer = device.new_buffer(1 << 16, shared).unwrap();
+    descriptor.options = shared;
+    let linear = device
+        .new_texture_from_buffer(buffer, &descriptor, 0, 256)
+        .unwrap();
+    let vertices = device.new_buffer(256, shared).unwrap();
+    let vertices = device.buffer(vertices).unwrap();
+    for target in [optimal, linear] {
+        let mut colors = [None; MAX_COLOR_ATTACHMENTS];
+        colors[0] = Some(AttachmentRequest {
+            texture: target,
+            level: 0,
+            slice: 0,
+            depth_plane: 0,
+            resolve: None,
+            load_action: LoadAction::Clear,
+            store_action: StoreAction::Store,
+            store_action_options: StoreActionOptions::EMPTY,
+            clear: [0.0; 4],
+            surface: None,
+        });
+        let request = RenderPassRequest {
+            color_attachments: colors,
+            depth_attachment: None,
+            depth_resolve_filter: MultisampleDepthResolveFilter::Sample0,
+            stencil_attachment: None,
+            stencil_resolve_filter: MultisampleStencilResolveFilter::Sample0,
+            visibility_result_buffer: None,
+            visibility_result_type: VisibilityResultType::Reset,
+            render_target_array_length: 0,
+            render_target_width: 0,
+            render_target_height: 0,
+            default_raster_sample_count: 0,
+            tile_memory: Default::default(),
+            sample_positions: Vec::new(),
+            rasterization_rate_map: false,
+            counter_samples: Vec::new(),
+        };
+        let mut reads = crate::metal::command_buffer::tests::render_state(1);
+        reads.plan.color_formats[1] = None;
+        reads.interfaces[1].storage_attachments = 1;
+        let mut commands = device.new_command_buffer();
+        device.begin_render(&mut commands, &request).unwrap();
+        commands
+            .set_render_buffer(Stage::Vertex, Some(vertices), 0, 2)
+            .unwrap();
+        commands.set_render_pipeline_state(&reads).unwrap();
+        commands
+            .draw_primitives(&mut device.resolver(), PrimitiveType::Triangle, 0, 3, 1, 0)
+            .unwrap();
+        commands.end_encoding(&mut device.resolver()).unwrap();
+        let serial = device.commit(commands).unwrap();
+        complete(&mut device, serial);
+    }
+}
+
 /// Core Animation's compositor passes on macOS 27: a stored color target
 /// (loaded, or a cleared two-plane extended-range one) beside memoryless
 /// color attachments of other formats that the shader can read, which its
@@ -4102,6 +4174,47 @@ fn a_device_on_a_share_refuses_what_the_share_would_not_hold() {
     device
         .new_buffer(1 << 20, options(StorageMode::Private))
         .unwrap();
+}
+
+/// A discrete GPU's device whose VRAM is full takes this PC's RAM only as
+/// far as the heap can give it: past that it frees the textures it keeps
+/// for reuse, and then refuses, where an MX550 filled the heap and Stela
+/// stopped. What its VRAM holds, and guest RAM it imports, never ask.
+#[test]
+fn a_discrete_gpus_device_takes_past_its_vram_only_what_the_heap_can_give() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static FREE: AtomicU64 = AtomicU64::new(0);
+    let private = options(StorageMode::Private);
+    let mut device = device_on(MockBackend::new());
+    device.spill_memory(256 << 20, || FREE.load(Ordering::Relaxed));
+    let large = TextureDescriptor {
+        width: 4096,
+        height: 4096,
+        ..texture(PixelFormat::Rgba8Unorm, TextureUsage::SHADER_READ)
+    };
+    // The VRAM's 256M, with nothing of the heap free.
+    let first = device.new_texture(&large).unwrap();
+    for _ in 0..3 {
+        device.new_buffer(64 << 20, private).unwrap();
+    }
+    assert_eq!(device.memory().out_of_memory, 0);
+    assert_eq!(
+        device.new_buffer(64 << 20, private).err(),
+        Some(Error::OutOfMemory)
+    );
+    let note = device.take_memory_note().unwrap();
+    assert!(
+        note.ends_with("; past its VRAM the GPU may take 0M more of this PC's RAM"),
+        "{note}"
+    );
+    // A texture kept for reuse makes the room.
+    device.destroy_texture(first).unwrap();
+    assert_eq!(device.memory().recycled.bytes, 64 << 20);
+    device.new_buffer(64 << 20, private).unwrap();
+    assert_eq!(device.memory().recycled.bytes, 0);
+    // With the heap's room the device goes past its VRAM, as before.
+    FREE.store(64 << 20, Ordering::Relaxed);
+    device.new_buffer(64 << 20, private).unwrap();
 }
 
 /// butler.nn's 8 GB PC as its wallpaper was refused (1598 s): Linux at 1196

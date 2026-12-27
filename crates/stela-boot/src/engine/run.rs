@@ -1052,7 +1052,13 @@ pub(super) fn run<H: Host>(
     let _ = IDENT_AT.compare_exchange(0, began, Ordering::Relaxed, Ordering::Relaxed);
     let ran_since = match RAN_SINCE.compare_exchange(0, began, Ordering::Relaxed, Ordering::Relaxed)
     {
-        Ok(_) => began,
+        Ok(_) => {
+            // The holds and waits of the drivers' start before the guest
+            // are none it waited for, and the `GPU START` line has the GPU
+            // probe's: the first report names the guest's own.
+            let _ = super::storage::host_drivers_waited(tsc_hz);
+            began
+        }
         Err(since) => since,
     };
     let mut service = ServiceTimes::new(heartbeat.beat.at);
@@ -1356,6 +1362,10 @@ fn report_stalls<H: Host>(machine: &Machine<H, parallel::Board>) {
     for (pe, (ticks, phase)) in machine.devices.hub().clock_stalls().iter().enumerate() {
         let millis = u128::from(*ticks) * 1000 / u128::from(host::COUNTER_HZ);
         stalls.push_str(&format!(" {pe}:{millis}/{phase}"));
+    }
+    // Every processor stops together in the firmware's management mode.
+    if let Some(smis) = host::pmu::smi_count() {
+        stalls.push_str(&format!(" smis={smis}"));
     }
     output::arguments(format_args!("{stalls}\n"));
     if let Some(steps) = HOST_STEPS.line(NAMED_STEP_MILLIS, host::COUNTER_HZ) {
@@ -3057,7 +3067,7 @@ impl Heartbeat {
                 }
                 output::arguments(format_args!(
                     "PES SHARE ALIASES checks={} mismatches={} mapped={} owners={} \
-                     unshared={} shared_fetches={} made={} unindexed={} failed={}\n",
+                     unshared={} shared_fetches={} made={} unindexed={} failed={} gone={}\n",
                     share.checks,
                     share.mismatches,
                     share.mapped,
@@ -3067,6 +3077,7 @@ impl Heartbeat {
                     share.made,
                     share.unindexed,
                     share.failed,
+                    share.gone,
                 ));
             }
             // `--tlbi-keep on`: what keeping the contexts across those TLBIs

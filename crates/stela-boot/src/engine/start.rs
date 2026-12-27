@@ -411,6 +411,14 @@ fn start(handoff: u64) -> Started {
         stela_drivers::net::wifi::intel::identity::WIDE
             .store(true, core::sync::atomic::Ordering::Relaxed);
     }
+    // An Intel legacy ROM's Bluetooth is set up only when asked; no device has
+    // started yet.
+    if options.intel_bluetooth_rom {
+        stela_drivers::bluetooth::intel::rom::ENABLED
+            .store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+    // Nor does the Wi-Fi of a Wireless-AC 3165 start unasked.
+    stela_drivers::net::wifi::intel::gen1::enable(options.intel_wifi_7000);
     // A profile names the code holding the heap's blocks past the size
     // classes, not only its largest.
     if options.profile {
@@ -3290,7 +3298,7 @@ fn start_platform(
         host_acpi.and_then(|acpi| acpi.processor_idle(crate::native_idle::capabilities())),
         options.io_cstates,
     );
-    super::power::report_smi_sources(handoff.power.as_ref());
+    super::power::report_smi_sources(handoff.power.as_ref(), handoff.tsc_hz);
     if let (Some(acpi), Some(mmio)) = (host_acpi, native_mmio) {
         takeover_part("PCI ports", &PCI_PORTS);
         super::pci_power::power_on_ports(acpi, mmio, handoff.tsc_hz);
@@ -4002,6 +4010,14 @@ fn start_devices(
             stela_drivers::gpu::metal::capabilities::set_strict_families(
                 options.gpu_strict_families,
             );
+            #[cfg(feature = "nvk")]
+            stela_drivers::gpu::metal::capabilities::set_ordered_blends(options.gpu_order_blends);
+            if options.gpu_order_blends {
+                output::arguments(format_args!(
+                    "GPU BLENDS ordered with barriers ({})\n",
+                    stela_boot_core::options::GPU_ORDER_BLENDS
+                ));
+            }
             if options.gpu_strict_families {
                 output::arguments(format_args!(
                     "GPU FAMILIES strict ({}): a GPU without multisampled storage images stays \

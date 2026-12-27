@@ -649,6 +649,16 @@ fn scanout_mirror_round_trips() {
 }
 
 #[test]
+fn ordered_blends_round_trip_and_are_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.gpu_order_blends);
+    assert!(!plain.to_string().contains(GPU_ORDER_BLENDS));
+    let ordered = round_trip(&format!("--system {GPU_ORDER_BLENDS}"));
+    assert!(ordered.gpu_order_blends);
+    assert!(ordered.to_string().contains(GPU_ORDER_BLENDS));
+}
+
+#[test]
 fn strict_gpu_families_round_trip_and_are_off_unless_written() {
     let plain = round_trip("--system");
     assert!(!plain.gpu_strict_families);
@@ -1422,6 +1432,35 @@ fn intel_wifi_wide_is_a_flag() {
             .unwrap()
             .intel_wifi_wide
     );
+}
+
+/// The legacy ROM's setup is new: no line gets it unless it asks, and one
+/// that asks keeps it through the round trip.
+#[test]
+fn intel_bluetooth_rom_is_off_unless_given() {
+    assert!(!System::default().intel_bluetooth_rom);
+    for line in ["--system", "--system --input", "--system --wifi HomeNet"] {
+        let options = System::parse(line).unwrap();
+        assert!(!options.intel_bluetooth_rom, "{line}");
+        assert!(!options.to_string().contains(INTEL_BLUETOOTH_ROM), "{line}");
+    }
+    let options = System::parse("--system --input --intel-bluetooth-rom").unwrap();
+    assert!(options.intel_bluetooth_rom);
+    assert!(options.to_string().contains(INTEL_BLUETOOTH_ROM));
+}
+
+/// The Wireless-AC 3165's driver is new: no line gets it unless it asks.
+#[test]
+fn intel_wifi_7000_is_off_unless_given() {
+    assert!(!System::default().intel_wifi_7000);
+    for line in ["--system", "--system --wifi HomeNet"] {
+        let options = System::parse(line).unwrap();
+        assert!(!options.intel_wifi_7000, "{line}");
+        assert!(!options.to_string().contains(INTEL_WIFI_7000), "{line}");
+    }
+    let options = System::parse("--system --wifi HomeNet --intel-wifi-7000").unwrap();
+    assert!(options.intel_wifi_7000);
+    assert!(options.to_string().contains(INTEL_WIFI_7000));
 }
 
 mod constraints;
